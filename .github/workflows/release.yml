@@ -1,0 +1,75 @@
+name: Build and publish package.zip
+
+# 每次 main 有新提交时：读取 plugin.json 的 version，
+# 若该版本尚无 Release，则打包 package.zip 并创建 Release。
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read plugin version
+        id: ver
+        run: |
+          VERSION=$(python3 -c 'import json;print(json.load(open("plugin.json"))["version"])')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Plugin version: $VERSION"
+
+      - name: Check if release already exists
+        id: chk
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "v${{ steps.ver.outputs.version }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore binary assets and build package.zip
+        if: steps.chk.outputs.exists == 'false'
+        run: |
+          python3 - <<'PY'
+          import base64, os, zipfile
+
+          # 图标是二进制，仓库里以纯文本 base64 存档，此处还原为真文件
+          for name in ("icon.png", "preview.png"):
+              with open(f"assets/{name}.b64", "r", encoding="ascii") as f:
+                  raw = base64.b64decode(f.read())
+              with open(name, "wb") as f:
+                  f.write(raw)
+
+          EXCLUDE_DIRS = {".git", ".github", "assets"}
+          EXCLUDE_FILES = {"package.zip"}
+          files = []
+          for dirpath, dirnames, filenames in os.walk("."):
+              dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIRS]
+              for fn in filenames:
+                  if fn in EXCLUDE_FILES:
+                      continue
+                  full = os.path.join(dirpath, fn)
+                  rel = os.path.relpath(full, ".").replace("\\", "/")
+                  files.append((full, rel))
+          with zipfile.ZipFile("package.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+              for full, arc in sorted(files):
+                  z.write(full, arc)
+          print("packed", len(files), "files")
+          for _, arc in sorted(files):
+              print("  ", arc)
+          PY
+
+      - name: Create release with package.zip
+        if: steps.chk.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v${{ steps.ver.outputs.version }}" package.zip \
+            --title "v${{ steps.ver.outputs.version }}" \
+            --generate-notes

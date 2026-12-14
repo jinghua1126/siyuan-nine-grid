@@ -1,0 +1,901 @@
+.ng-root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 16px 20px 16px;
+  overflow: hidden;
+  font-family: var(--b3-font-family);
+  color: var(--b3-theme-on-background);
+}
+
+.ng-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--b3-border-color);
+  flex: 0 0 auto;
+}
+
+.ng-brand {
+  font-size: 15px;
+  font-weight: 500;
+  margin-right: 4px;
+}
+
+.ng-spacer {
+  flex: 1;
+}
+
+.ng-toolbar button,
+.ng-dock-actions button {
+  font-family: inherit;
+  font-size: 13px;
+  padding: 6px 10px;
+  border: 1px solid var(--b3-border-color);
+  border-radius: 6px;
+  background: var(--b3-theme-surface, var(--b3-theme-background));
+  color: var(--b3-theme-on-surface, var(--b3-theme-on-background));
+  cursor: pointer;
+}
+
+.ng-toolbar button:hover:not(:disabled),
+.ng-dock-actions button:hover:not(:disabled) {
+  background: var(--b3-theme-background-light, var(--b3-theme-background));
+}
+
+.ng-toolbar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ng-toolbar button.ng-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.ng-crumb {
+  font-size: 13px;
+  max-width: 44%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ng-crumb-cat {
+  opacity: 0.7;
+}
+
+.ng-crumb-name {
+  font-weight: 500;
+}
+
+.ng-crumb-muted {
+  opacity: 0.55;
+}
+
+.ng-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  gap: 14px;
+}
+
+.ng-layout.is-side-hidden .ng-side {
+  display: none;
+}
+
+.ng-side {
+  flex: 0 0 208px;
+  width: 208px;
+  min-height: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 10px;
+  border-right: 1px solid var(--b3-border-color);
+}
+
+.ng-search {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: inherit;
+  font-size: 13px;
+  padding: 6px 8px;
+  border: 1px solid var(--b3-border-color);
+  border-radius: 6px;
+  background: var(--b3-theme-background);
+  color: var(--b3-theme-on-background);
+}
+
+.ng-views {
+  display: flex;
+  gap: 6px;
+}
+
+.ng-view-btn {
+  font-family: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid var(--b3-border-color);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--b3-theme-on-background);
+  cursor: pointer;
+}
+
+.ng-view-btn:hover {
+  background: var(--b3-list-hover, var(--b3-theme-background-light, var(--b3-theme-background)));
+}
+
+.ng-view-btn.is-active {
+  border-color: var(--b3-theme-primary);
+  color: var(--b3-theme-primary);
+}
+
+.ng-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  margin: 0 -4px;
+  padding: 0 4px;
+}
+
+.ng-list-empty {
+  font-size: 13px;
+  opacity: 0.55;
+  padding: 12px 6px;
+  line-height: 1.6;
+}
+
+.ng-group {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 6px 4px;
+  font-size: 12px;
+  opacity: 0.62;
+  background: var(--b3-theme-background);
+}
+
+.ng-group.is-empty {
+  opacity: 0.5;
+}
+
+/* 空分类后面的 ＋：把 margin-right 设为 auto，让它贴着分类名，计数仍靠右 */
+.ng-group-add {
+  margin-right: auto;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 1px 6px 2px;
+  border: 1px solid var(--b3-border-color);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--b3-theme-primary);
+  cursor: pointer;
+}
+
+.ng-group-add:hover {
+  background: var(--b3-list-hover, var(--b3-theme-background-light, var(--b3-theme-background)));
+}
+
+.ng-group-count {
+  font-size: 11px;
+}
+
+.ng-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  font-family: inherit;
+  font-size: 13px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--b3-theme-on-background);
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.ng-item-name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ng-item:hover {
+  background: var(--b3-list-hover, var(--b3-theme-background-light, var(--b3-theme-background)));
+}
+
+.ng-item.is-active {
+  background: var(--b3-theme-background-light, var(--b3-theme-surface, var(--b3-theme-background)));
+  color: var(--b3-theme-primary);
+  box-shadow: inset 2px 0 0 var(--b3-theme-primary);
+}
+
+.ng-side-actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 6px;
+}
+
+.ng-side-new,
+.ng-side-cat {
+  flex: 1 1 0;
+  min-width: 0;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 7px 6px;
+  border: 1px dashed var(--b3-border-color);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--b3-theme-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ng-side-cat {
+  color: var(--b3-theme-on-background);
+  border-style: solid;
+}
+
+.ng-side-new:hover,
+.ng-side-cat:hover {
+  background: var(--b3-list-hover, var(--b3-theme-background-light, var(--b3-theme-background)));
+}
+
+.ng-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ng-field-tip {
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0.6;
+}
+
+/* 「在思源中打开该目录」：放在存放目录输入框下面，用普通按钮样式，
+   目的是让用户能亲眼看这个目录就是文档树里的一篇文档 */
+.ng-s-open-dir {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+/* 面板/网格正在等数据时的占位，比空白更不容易被误认为"点坏了" */
+.ng-loading {
+  grid-column: 1 / -1;
+  opacity: 0.62;
+}
+
+.ng-grid {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  align-content: start;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  width: 100%;
+  max-width: 1080px;
+}
+
+.ng-card {
+  position: relative;
+  min-height: 152px;
+  padding: 14px 16px;
+  box-sizing: border-box;
+  border: 1px solid var(--b3-border-color);
+  border-radius: 8px;
+  background: var(--b3-theme-surface, var(--b3-theme-background));
+  cursor: text;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.ng-card.is-center {
+  border-color: var(--b3-theme-primary);
+  background: var(--b3-theme-background-light, var(--b3-theme-surface, var(--b3-theme-background)));
+}
+
+.ng-card.is-selected {
+  outline: 2px solid var(--b3-theme-primary);
+  outline-offset: -2px;
+}
+
+.ng-card.is-editing {
+  cursor: default;
+}
+
+.ng-num {
+  position: absolute;
+  right: 12px;
+  top: 10px;
+  font-size: 12px;
+  opacity: 0.45;
+}
+
+.ng-card-title {
+  font-size: 15px;
+  font-weight: 500;
+  margin-bottom: 8px;
+  padding-right: 24px;
+}
+
+.ng-card-body {
+  font-size: 13px;
+  line-height: 1.6;
+  opacity: 0.78;
+}
+
+.ng-ph {
+  opacity: 0.42;
+}
+
+.ng-t-input,
+.ng-c-input {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: inherit;
+  font-size: 13px;
+  padding: 6px 8px;
+  border: 1px solid var(--b3-border-color);
+  border-radius: 4px;
+  background: var(--b3-theme-background);
+  color: var(--b3-theme-on-background);
+}
+
+.ng-t-input {
+  font-size: 15px;
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+
+.ng-c-input {
+  height: 112px;
+  resize: vertical;
+}
+
+.ng-empty {
+  padding: 20px 8px;
+  font-size: 13px;
+  opacity: 0.6;
+}
+
+.ng-empty-main {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 48px 16px;
+}
+
+.ng-empty-title {
+  font-size: 14px;
+  opacity: 0.6;
+  margin-bottom: 16px;
+}
+
+.ng-big-new {
+  font-family: inherit;
+  font-size: 15px;
+  padding: 10px 22px;
+  border: 1px solid var(--b3-theme-primary);
+  border-radius: 8px;
+  background: var(--b3-theme-primary);
+  color: var(--b3-theme-on-primary, var(--b3-theme-background));
+  cursor: pointer;
+}
+
+.ng-big-new:hover {
+  opacity: 0.88;
+}
+
+.ng-dock-new {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  font-family: inherit;
+  font-size: 13px;
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--b3-theme-primary);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--b3-theme-primary);
+  cursor: pointer;
+}
+
+.ng-dock-new:hover {
+  background: var(--b3-list-hover, var(--b3-theme-background-light, var(--b3-theme-background)));
+}
+
+.ng-hint {
+  font-size: 12px;
+  opacity: 0.6;
+}
+
+.ng-dock {
+  padding: 8px;
+  font-family: var(--b3-font-family);
+  color: var(--b3-theme-on-background);
+}
+
+.ng-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 2px 10px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.ng-dock-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.ng-dock-actions button {
+  padding: 2px 8px;
+}
+
+.ng-dock-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ng-dock-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  font-size: 13px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--b3-theme-on-background);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ng-dock-item:hover {
+  background: var(--b3-list-hover, var(--b3-theme-background-light, var(--b3-theme-background)));
+}
+
+.ng-dock-item.is-active {
+  background: var(--b3-list-hover, var(--b3-theme-background-light, var(--b3-theme-background)));
+  color: var(--b3-theme-primary);
+}
+
+.ng-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ng-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.ng-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+@media (max-width: 1024px) {
+  .ng-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 720px) {
+  .ng-side { flex-basis: 168px; width: 168px; }
+  .ng-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.ng-export-pop {
+  position: fixed;
+  z-index: 2050;
+  min-width: 168px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--b3-border-color);
+  border-radius: 8px;
+  background: var(--b3-theme-surface, var(--b3-theme-background));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+}
+
+.ng-export-pop button {
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--b3-theme-on-background);
+  cursor: pointer;
+}
+
+.ng-export-pop button:hover:not(:disabled) {
+  background: var(--b3-list-hover, var(--b3-theme-background-light, var(--b3-theme-background)));
+}
+
+.ng-export-pop button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 导出浮层：每行一个目标（整版/单卡）+ 两个格式按钮 */
+.ng-export-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 2px;
+}
+
+.ng-export-label {
+  flex: 1 1 auto;
+  padding: 0 6px 0 4px;
+  font-size: 12px;
+  opacity: 0.6;
+  white-space: nowrap;
+}
+
+.ng-export-group button {
+  min-width: 46px;
+  text-align: center;
+  padding: 5px 8px;
+  border: 1px solid var(--b3-border-color);
+}
+
+.ng-export-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* 对话框里的格式切换 */
+.ng-export-fmt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ng-fmt {
+  font-family: inherit;
+  font-size: 12px;
+  padding: 4px 12px;
+  border: 1px solid var(--b3-border-color);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--b3-theme-on-background);
+  cursor: pointer;
+}
+
+.ng-fmt.is-active {
+  border-color: var(--b3-theme-primary);
+  color: var(--b3-theme-primary);
+  box-shadow: inset 0 0 0 1px var(--b3-theme-primary);
+}
+
+.ng-export-size {
+  margin-left: auto;
+  font-size: 12px;
+  opacity: 0.55;
+}
+
+.ng-export-preview {
+  max-height: 62vh;
+  overflow: auto;
+  border: 1px solid var(--b3-border-color);
+  border-radius: 6px;
+  background: var(--b3-theme-background);
+  text-align: center;
+}
+
+.ng-export-preview img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+
+.ng-export-path {
+  font-size: 12px;
+  line-height: 1.6;
+  opacity: 0.62;
+  word-break: break-all;
+}
+
+/* 移动端导出对话框：按钮多，窄屏允许换行 */
+.ng-action-wrap {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ng-export-preview img {
+  /* 手机端允许长按图片存相册 */
+  -webkit-touch-callout: default;
+  user-select: auto;
+}
+
+/* 「打开原图」链接：素材库写入完成前禁用，避免点了 404 */
+.ng-open-origin {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.ng-open-origin.is-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+  cursor: default;
+}
+
+/* ── 移动端（手机 App / 手机浏览器）────────────────────────────
+   移动端思源没有自定义页签，插件界面挂在全屏面板里；左栏改成抽屉。 */
+.ng-panel {
+  position: fixed;
+  inset: 0;
+  /* 要压住思源自己的顶栏（z-index 502），但低于提示条和对话框；
+     对话框在思源里没有 z-index（靠 DOM 顺序叠放），所以下面单独把它抬上来 */
+  z-index: 1500;
+  /* 面板常驻 DOM，只用 visibility/opacity 切换开合：
+     用 display:none/flex 会在每次开合时重排整棵树，手机上有肉眼可见的卡顿。
+     visibility 不触发重排，pointer-events 关掉隐藏时的点击拦截。
+     注意：不能用 HTML 的 hidden 属性——那等价于 display:none!important，会顶掉这里的 flex。 */
+  display: flex;
+  flex-direction: column;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top);
+  background: var(--b3-theme-background);
+  color: var(--b3-theme-on-background);
+  font-family: var(--b3-font-family);
+}
+
+.ng-panel.is-open {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 面板里所有按钮都按"轻点一下就该响应"处理：
+   touch-action 关掉双击缩放等待，否则手机上第一下点击会被浏览器扣住约 300ms */
+.ng-panel button,
+.ng-panel .ng-card,
+.ng-panel .ng-item,
+.ng-panel .ng-search {
+  touch-action: manipulation;
+}
+
+/* 面板打开时：对话框和提示条必须压在面板上面，否则重命名/新建/导出的弹窗会被盖住。
+   两个关键点：
+   1) 用 body 上的普通 class，不用 :has()——:has() 是祖先选择，面板里任何一次
+      DOM 变化都会让浏览器重算整棵树，手机上这就是"越用越卡"的来源；
+   2) 必须 !important——思源 Dialog 在 .b3-dialog 上写了内联 z-index
+      （见 app/src/dialog/index.ts 的 style="z-index: ${++window.siyuan.zIndex}"），
+      内联样式优先级高于普通规则，不加 !important 根本压不过。 */
+body.ng-panel-open .b3-dialog {
+  z-index: 3000 !important;
+}
+
+body.ng-panel-open #tempMessage,
+body.ng-panel-open .b3-snackbar {
+  z-index: 3100 !important;
+}
+
+.ng-panel-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--b3-border-color);
+}
+
+.ng-panel-title {
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.ng-panel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ng-panel-btn:hover {
+  background: var(--b3-list-hover, var(--b3-theme-background-light, var(--b3-theme-background)));
+}
+
+.ng-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+}
+
+.ng-panel-body > .ng-root {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ng-root.ng-mobile {
+  padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+  gap: 8px;
+}
+
+/* 「更多」菜单的定位锚点 */
+.ng-toolbar {
+  position: relative;
+}
+
+.ng-toolbar-mobile {
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding-bottom: 8px;
+}
+
+.ng-toolbar-mobile .ng-crumb {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+}
+
+.ng-toolbar-mobile .ng-new-mini {
+  padding: 3px 10px;
+  font-size: 17px;
+  line-height: 1.1;
+}
+
+.ng-more-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 4;
+  min-width: 176px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--b3-border-color);
+  border-radius: 8px;
+  background: var(--b3-theme-surface, var(--b3-theme-background));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+}
+
+.ng-more-pop[hidden] {
+  display: none;
+}
+
+.ng-more-pop button {
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--b3-theme-on-background);
+  cursor: pointer;
+}
+
+.ng-more-pop button:hover:not(:disabled) {
+  background: var(--b3-list-hover, var(--b3-theme-background-light, var(--b3-theme-background)));
+}
+
+.ng-more-pop button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 左栏抽屉：只在移动端变成覆盖层，桌面端仍是并排的列表 */
+.ng-root.ng-mobile .ng-layout {
+  position: relative;
+  gap: 0;
+}
+
+.ng-root.ng-mobile .ng-side {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 3;
+  flex: none;
+  width: min(78vw, 300px);
+  padding: 8px;
+  border-right: 1px solid var(--b3-border-color);
+  background: var(--b3-theme-background);
+  box-shadow: 2px 0 14px rgba(0, 0, 0, 0.14);
+}
+
+.ng-scrim {
+  display: none;
+}
+
+.ng-root.ng-mobile .ng-layout:not(.is-side-hidden) .ng-scrim {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: rgba(0, 0, 0, 0.26);
+}
+
+.ng-root.ng-mobile .ng-item {
+  font-size: 14px;
+  padding: 10px 8px;
+}
+
+.ng-root.ng-mobile .ng-side-actions button {
+  padding: 10px 6px;
+}
+
+.ng-root.ng-mobile .ng-grid {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: none;
+  gap: 10px;
+}
+
+.ng-root.ng-mobile .ng-card {
+  min-height: 104px;
+  padding: 12px 14px;
+}
+
+.ng-root.ng-mobile .ng-card-title {
+  font-size: 16px;
+}
+
+.ng-root.ng-mobile .ng-card-body {
+  font-size: 14px;
+}
+
+.ng-root.ng-mobile .ng-hint {
+  font-size: 11px;
+  line-height: 1.5;
+}

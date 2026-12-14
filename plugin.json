@@ -1,0 +1,46 @@
+{
+  "name": "siyuan-nine-grid",
+  "author": "WorkBuddy",
+  "url": "https://github.com/jinghua1126/siyuan-nine-grid",
+  "version": "0.2.1",
+  "minAppVersion": "2.10.0",
+  "backends": [
+    "windows",
+    "linux",
+    "darwin",
+    "ios",
+    "android",
+    "docker"
+  ],
+  "frontends": [
+    "desktop",
+    "mobile",
+    "browser-desktop",
+    "browser-mobile",
+    "desktop-window"
+  ],
+  "displayName": {
+    "default": "Nine Grid Cards",
+    "zh-CN": "九宫格卡片"
+  },
+  "description": {
+    "default": "Native nine-grid card notes stored as SiYuan documents, with PNG/JPG export; works on desktop tabs and mobile full-screen panel.",
+    "zh-CN": "以思源原生文档保存九宫格卡片笔记，支持导出 PNG/JPG；桌面走页签，手机走全屏面板。"
+  },
+  "readme": {
+    "default": "README.md",
+    "zh-CN": "README.md"
+  },
+  "icon": "icon.png",
+  "preview": "preview.png",
+  "funding": {
+    "custom": []
+  },
+  "keywords": [
+    "九宫格",
+    "卡片笔记",
+    "导出图片",
+    "nine grid",
+    "card notes"
+  ]
+}

@@ -520,6 +520,18 @@
   font-size: 13px;
 }
 
+/* 导出图片管理：入口区与设置项保持同样的卡片风格，不引入新配色 */
+.ng-assets-field { margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--b3-border-color); }
+.ng-assets-field .b3-button { align-self: flex-start; margin-top: 2px; }
+.ng-assets { display: flex; flex-direction: column; gap: 12px; max-height: min(70vh, 560px); overflow-y: auto; overflow-x: hidden; box-sizing: border-box; padding-right: 4px; }
+.ng-assets-all { padding-bottom: 8px; border-bottom: 1px solid var(--b3-border-color); }
+.ng-assets-list { display: flex; flex-direction: column; gap: 4px; min-height: 40px; }
+.ng-assets-row { align-items: center; gap: 8px; padding: 4px 6px; border-radius: 4px; line-height: 1.5; }
+.ng-assets-row:hover { background: var(--b3-list-hover); }
+.ng-assets-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ng-assets-size { flex: 0 0 auto; opacity: 0.6; font-size: 12px; }
+.ng-assets-status { margin-top: 6px; }
+
 @media (max-width: 1024px) {
   .ng-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

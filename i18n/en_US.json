@@ -85,5 +85,19 @@
   "dupParent": "Found ${n} folder documents all named \"${name}\". Only the earliest one is used (existing notes live under it). Please remove the others yourself in the document tree — the plugin never deletes your documents.",
   "loadingTip": "Loading…",
   "dirDocNote": "This is the folder for nine-grid card notes: every card note is a child document, and categories are sub-folders under it. You can keep an index here; deleting this line does not affect any card.",
-  "exportWriting": "Saving to assets… (image is ready to save or copy)"
+  "exportWriting": "Saving to assets… (image is ready to save or copy)",
+  "manageAssets": "Manage exported images",
+  "manageAssetsTip": "Lists only PNG/JPG images exported by this plugin into the \"九宫格卡片\" assets folder. Select and delete in bulk; other files and your notes are never touched. Deletion cannot be undone.",
+  "assetsScanning": "Scanning…",
+  "assetsEmpty": "No exported images in this folder; nothing to clean up.",
+  "assetsSelectAll": "Select all",
+  "assetsSelected": "${n} selected",
+  "assetsDeleteSelected": "Delete selected",
+  "assetsConfirm": "Delete the ${n} selected image(s)? These files will be removed permanently (not moved to trash) and cannot be recovered. Your nine-grid notes are unaffected.",
+  "assetsDeleting": "Deleting ${done}/${total}…",
+  "assetsDeleted": "Deleted ${n} image(s)",
+  "assetsDeleteFail": "Delete failed: ${msg}",
+  "assetsPartial": "Deleted ${ok}, ${fail} failed (reopen to retry the failed ones)",
+  "assetsLoadFail": "Failed to read the assets folder: ${msg}",
+  "assetsUnit": "${kb} KB"
 }

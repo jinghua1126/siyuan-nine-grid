@@ -85,5 +85,19 @@
   "dupParent": "检测到 ${n} 个同名存放目录「${name}」。插件只使用最早创建的那一个（已有的九宫格都在它下面），其余请在文档树里手动确认后删除，插件不会动你的文档。",
   "loadingTip": "载入中…",
   "dirDocNote": "这是九宫格卡片的存放目录：每篇九宫格都是它的子文档，分类是它下面的子目录。这里可以写索引或说明，删掉这条说明不影响卡片。",
-  "exportWriting": "正在写入素材库…（图片已生成，可直接保存或复制）"
+  "exportWriting": "正在写入素材库…（图片已生成，可直接保存或复制）",
+  "manageAssets": "管理导出图片",
+  "manageAssetsTip": "只列出本插件导出到素材库「九宫格卡片」目录里的 PNG/JPG 图片。勾选后批量删除；不会碰其他文件，也不会动你的九宫格笔记。删除不可恢复。",
+  "assetsScanning": "正在扫描…",
+  "assetsEmpty": "这个目录里没有导出图片，无需清理。",
+  "assetsSelectAll": "全选",
+  "assetsSelected": "已选 ${n} 张",
+  "assetsDeleteSelected": "删除选中",
+  "assetsConfirm": "确定删除选中的 ${n} 张图片吗？这些文件会被直接删除、不进回收站，且不可恢复。九宫格笔记本身不受影响。",
+  "assetsDeleting": "正在删除 ${done}/${total}…",
+  "assetsDeleted": "已删除 ${n} 张图片",
+  "assetsDeleteFail": "删除失败：${msg}",
+  "assetsPartial": "已删除 ${ok} 张，${fail} 张失败（失败的可重新打开再删）",
+  "assetsLoadFail": "读取素材库目录失败：${msg}",
+  "assetsUnit": "${kb} KB"
 }

@@ -101,7 +101,21 @@ const FALLBACK = {
   closePanel: "返回",
   more: "更多",
   mobileExportTip: "长按上方图片保存到相册；也可点「打开原图」后再长按保存。",
-  openOriginal: "打开原图"
+  openOriginal: "打开原图",
+  manageAssets: "管理导出图片",
+  manageAssetsTip: "只列出本插件导出到素材库「九宫格卡片」目录里的 PNG/JPG 图片。勾选后批量删除；不会碰其他文件，也不会动你的九宫格笔记。删除不可恢复。",
+  assetsScanning: "正在扫描…",
+  assetsEmpty: "这个目录里没有导出图片，无需清理。",
+  assetsSelectAll: "全选",
+  assetsSelected: "已选 ${n} 张",
+  assetsDeleteSelected: "删除选中",
+  assetsConfirm: "确定删除选中的 ${n} 张图片吗？这些文件会被直接删除、不进回收站，且不可恢复。九宫格笔记本身不受影响。",
+  assetsDeleting: "正在删除 ${done}/${total}…",
+  assetsDeleted: "已删除 ${n} 张图片",
+  assetsDeleteFail: "删除失败：${msg}",
+  assetsPartial: "已删除 ${ok} 张，${fail} 张失败（失败的可重新打开再删）",
+  assetsLoadFail: "读取素材库目录失败：${msg}",
+  assetsUnit: "${kb} KB"
 };
 
 const DEFAULT_SETTINGS = {
@@ -156,6 +170,43 @@ function sqlEsc(s) {
 
 function safeName(s) {
   return String(s || "").replace(/[\\/:*?"<>|%_]/g, "_").replace(/\s+/g, " ").trim().slice(0, 80) || "未命名";
+}
+
+/* 判断一个文件名是否可能是"本插件导出到素材库的图片"。
+   这是防误伤的第一道闸门，多重白名单，任何一条不满足都绝不碰：
+   1) 只认 .png / .jpg —— 导出只有这两种格式；
+   2) 不含路径分隔符、不含 .. 段、不是隐藏文件 —— 堵死路径穿越；
+   3) 不含 Windows 非法字符与 % —— 与 safeName 的产出规则一致；
+   4) 前后无空白、无控制字符、长度合理。
+   注意：这里刻意做成独立纯函数（不依赖思源 API），自检脚本可直接加载验证。 */
+function isExportAssetName(name) {
+  const s = String(name == null ? "" : name);
+  if (!s || s.length > 200) return false;
+  if (s !== s.trim()) return false;
+  if (/[\r\n\t\x00-\x1f]/.test(s)) return false;
+  if (/[\\/]/.test(s)) return false;
+  if (s.indexOf("..") >= 0) return false;
+  if (s.charAt(0) === ".") return false;
+  if (/%/.test(s)) return false;
+  if (/[<>:"|?*]/.test(s)) return false;
+  /* 只认小写扩展名：插件导出固定是 png/jpg 小写，大写的不可能是本插件产出，一律不碰 */
+  const m = /^(.+)\.(png|jpg)$/.exec(s);
+  return !!(m && m[1]);
+}
+
+/* 把 /api/file/readDir 的返回项过滤成"可安全删除的导出图片"列表。
+   第二道闸门：显式排除子目录与符号链接，再套用文件名白名单。 */
+function filterAssetEntries(entries) {
+  if (!Array.isArray(entries)) return [];
+  const out = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (!e || typeof e !== "object") continue;
+    if (e.isDir || e.isSymlink) continue;
+    if (!isExportAssetName(e.name)) continue;
+    out.push({ name: String(e.name), size: Number(e.size) || 0, modTime: Number(e.modTime) || 0 });
+  }
+  return out;
 }
 
 function normalizePath(s) {
@@ -1849,6 +1900,139 @@ class NineGridPlugin extends Plugin {
     });
   }
 
+  /* 扫描导出图片目录。返回已经过双重白名单过滤的列表，
+     只有符合导出命名规则的普通图片文件才会进入，目录/软链/其他文件全部排除。 */
+  async listAssetFiles() {
+    const res = await this.api("/api/file/readDir", { path: ASSET_DIR });
+    if (!res || res.code !== 0) {
+      throw new Error((res && res.msg) || this.t("assetsLoadFail", { msg: "" }));
+    }
+    return filterAssetEntries(res.data);
+  }
+
+  /* 删除导出图片的独立对话框：只列出白名单文件，默认一个都不勾选，
+     用户主动勾选 → 弹窗确认 → 逐个真实删除 → 实时反馈，失败项保留可重试。 */
+  openAssetManager() {
+    const plugin = this;
+    const dialog = new Dialog({
+      title: this.t("manageAssets"),
+      content:
+        '<div class="b3-dialog__content ng-assets">' +
+          '<div class="ng-field-tip">' + esc(this.t("manageAssetsTip")) + '</div>' +
+          '<label class="ng-check ng-assets-all"><input type="checkbox" class="ng-assets-all-box"><span>' + esc(this.t("assetsSelectAll")) + '</span></label>' +
+          '<div class="ng-assets-list"><div class="ng-field-tip ng-assets-status">' + esc(this.t("assetsScanning")) + '</div></div>' +
+        '</div>' +
+        '<div class="b3-dialog__action">' +
+          '<button type="button" class="b3-button b3-button--cancel">' + esc(this.t("cancel")) + '</button>' +
+          '<span class="fn__space"></span>' +
+          '<button type="button" class="b3-button b3-button--text ng-assets-del" disabled>' + esc(this.t("assetsDeleteSelected")) + '</button>' +
+        '</div>',
+      width: "520px"
+    });
+    const listEl = dialog.element.querySelector(".ng-assets-list");
+    const allBox = dialog.element.querySelector(".ng-assets-all-box");
+    const delBtn = dialog.element.querySelector(".ng-assets-del");
+    dialog.element.querySelector(".b3-button--cancel").addEventListener("click", function () { dialog.destroy(); });
+
+    const updateState = function () {
+      const boxes = Array.prototype.slice.call(listEl.querySelectorAll(".ng-assets-box"));
+      const checked = boxes.filter(function (b) { return b.checked; });
+      delBtn.disabled = checked.length === 0;
+      allBox.checked = boxes.length > 0 && checked.length === boxes.length;
+      allBox.indeterminate = checked.length > 0 && checked.length < boxes.length;
+      const status = listEl.querySelector(".ng-assets-status");
+      if (status) status.textContent = plugin.t("assetsSelected", { n: String(checked.length) });
+    };
+
+    allBox.addEventListener("change", function () {
+      listEl.querySelectorAll(".ng-assets-box").forEach(function (b) { b.checked = allBox.checked; });
+      updateState();
+    });
+
+    const renderList = function (files) {
+      if (!files.length) {
+        listEl.innerHTML = '<div class="ng-field-tip">' + esc(plugin.t("assetsEmpty")) + '</div>';
+        return;
+      }
+      const html = files.map(function (f) {
+        const kb = Math.max(1, Math.round(f.size / 1024));
+        return '<label class="ng-check ng-assets-row" title="' + esc(f.name) + '">' +
+          '<input type="checkbox" class="ng-assets-box" value="' + esc(f.name) + '">' +
+          '<span class="ng-assets-name">' + esc(f.name) + '</span>' +
+          '<span class="ng-assets-size">' + esc(plugin.t("assetsUnit", { kb: String(kb) })) + '</span>' +
+          '</label>';
+      }).join("");
+      listEl.innerHTML = html;
+      listEl.querySelectorAll(".ng-assets-box").forEach(function (b) {
+        b.addEventListener("change", updateState);
+      });
+      updateState();
+    };
+
+    plugin.listAssetFiles().then(function (files) {
+      if (!dialog.element.isConnected) return;
+      renderList(files);
+    }).catch(function (e) {
+      if (!dialog.element.isConnected) return;
+      listEl.innerHTML = '<div class="ng-field-tip">' + esc(plugin.t("assetsLoadFail", { msg: String(e && e.message || "") })) + '</div>';
+      delBtn.disabled = true;
+    });
+
+    delBtn.addEventListener("click", function () {
+      const names = Array.prototype.slice.call(listEl.querySelectorAll(".ng-assets-box"))
+        .filter(function (b) { return b.checked; })
+        .map(function (b) { return b.value; });
+      /* 第三道闸门：删除前再过一次白名单，任何非法名字直接拦下，绝不发删除请求 */
+      const safe = names.filter(isExportAssetName);
+      if (!safe.length) { showMessage(plugin.t("assetsLoadFail", { msg: "invalid selection" })); return; }
+
+      const confirmDlg = new Dialog({
+        title: plugin.t("manageAssets"),
+        content:
+          '<div class="b3-dialog__content ft__breakword">' + esc(plugin.t("assetsConfirm", { n: String(safe.length) })) + '</div>' +
+          '<div class="b3-dialog__action">' +
+            '<button type="button" class="b3-button b3-button--cancel">' + esc(plugin.t("cancel")) + '</button>' +
+            '<span class="fn__space"></span>' +
+            '<button type="button" class="b3-button b3-button--text ng-assets-ok">' + esc(plugin.t("confirm")) + '</button>' +
+          '</div>',
+        width: "440px"
+      });
+      confirmDlg.element.querySelector(".b3-button--cancel").addEventListener("click", function () { confirmDlg.destroy(); });
+      confirmDlg.element.querySelector(".ng-assets-ok").addEventListener("click", async function () {
+        confirmDlg.destroy();
+        delBtn.disabled = true;
+        let ok = 0, fail = 0;
+        const total = safe.length;
+        for (let i = 0; i < total; i++) {
+          const name = safe[i];
+          const status = listEl.querySelector(".ng-assets-status");
+          if (status) status.textContent = plugin.t("assetsDeleting", { done: String(i + 1), total: String(total) });
+          /* 第四次校验：路径由插件固定目录 + 已白名单文件名拼成，不接受任何外部路径 */
+          const res = await plugin.api("/api/file/removeFile", { path: ASSET_DIR + "/" + name });
+          if (res && res.code === 0) {
+            ok++;
+            const row = listEl.querySelector('.ng-assets-box[value="' + CSS.escape(name) + '"]');
+            if (row) row.closest(".ng-assets-row").remove();
+          } else {
+            fail++;
+            showMessage(plugin.t("assetsDeleteFail", { msg: (res && res.msg) || "" }));
+          }
+        }
+        const finalStatus = listEl.querySelector(".ng-assets-status");
+        if (finalStatus) {
+          finalStatus.textContent = fail === 0
+            ? plugin.t("assetsDeleted", { n: String(ok) })
+            : plugin.t("assetsPartial", { ok: String(ok), fail: String(fail) });
+        }
+        allBox.checked = false;
+        allBox.indeterminate = false;
+        updateState();
+        const left = listEl.querySelectorAll(".ng-assets-box").length;
+        if (left === 0) listEl.innerHTML = '<div class="ng-field-tip">' + esc(plugin.t("assetsEmpty")) + '</div>';
+      });
+    });
+  }
+
   openSettings() {
     const plugin = this;
     const s = this.settings;
@@ -1873,6 +2057,10 @@ class NineGridPlugin extends Plugin {
           '<label class="ng-field"><span>' + esc(this.t("padding")) + '</span><input class="b3-text-field ng-s-pad" type="number" min="16" max="120" value="' + Number(s.padding || 48) + '"></label>' +
           '<label class="ng-field"><span>' + esc(this.t("outputScale")) + '</span><select class="b3-select ng-s-scale"><option value="1"' + (s.outputScale === 1 ? " selected" : "") + '>1x</option><option value="2"' + (s.outputScale === 2 ? " selected" : "") + '>2x</option><option value="3"' + (s.outputScale === 3 ? " selected" : "") + '>3x</option></select></label>' +
           '<label class="ng-check"><input class="ng-s-index" type="checkbox"' + (s.showIndex ? " checked" : "") + '><span>' + esc(this.t("showIndex")) + '</span></label>' +
+          '<div class="ng-field ng-assets-field"><span>' + esc(this.t("manageAssets")) + '</span>' +
+            '<div class="ng-field-tip">' + esc(this.t("manageAssetsTip")) + '</div>' +
+            '<button type="button" class="b3-button b3-button--outline ng-s-assets">' + esc(this.t("manageAssets")) + '</button>' +
+          '</div>' +
         '</div>' +
         '<div class="b3-dialog__action">' +
           '<button type="button" class="b3-button b3-button--cancel">' + esc(this.t("cancel")) + '</button>' +
@@ -1899,6 +2087,10 @@ class NineGridPlugin extends Plugin {
       if (!id) { showMessage(plugin.t("dirMissing")); return; }
       dialog.destroy();
       plugin.openDocById(id);
+    });
+    dialog.element.querySelector(".ng-s-assets").addEventListener("click", function () {
+      dialog.destroy();
+      plugin.openAssetManager();
     });
     dialog.element.querySelector(".ng-ok").addEventListener("click", async function () {
       const prevNotebook = plugin.settings.notebook;
@@ -2349,5 +2541,12 @@ class NineGridPlugin extends Plugin {
     });
   }
 }
+
+/* 仅用于自检脚本验证「防误伤闸门」；挂在类上不改变导出结构，插件运行不受影响 */
+NineGridPlugin._test = {
+  isExportAssetName: isExportAssetName,
+  filterAssetEntries: filterAssetEntries,
+  ASSET_DIR: ASSET_DIR
+};
 
 module.exports = NineGridPlugin;

@@ -341,7 +341,7 @@
 
 .ng-card-title {
   font-size: 15px;
-  font-weight: 500;
+  font-weight: 700;
   margin-bottom: 8px;
   padding-right: 24px;
 }
@@ -352,10 +352,67 @@
   opacity: 0.78;
 }
 
+/* 富文本语义标签：上下标/行内代码/键盘，样式与思源编辑器保持一致 */
+.ng-card-title sub,
+.ng-card-body sub,
+.ng-t-input sub,
+.ng-c-input sub {
+  vertical-align: sub;
+  font-size: 0.72em;
+}
+.ng-card-title sup,
+.ng-card-body sup,
+.ng-t-input sup,
+.ng-c-input sup {
+  vertical-align: super;
+  font-size: 0.72em;
+}
+.ng-card-title code,
+.ng-card-body code,
+.ng-t-input code,
+.ng-c-input code {
+  font-family: Consolas, "Courier New", monospace;
+  background-color: var(--b3-theme-background-hover, rgba(0, 0, 0, 0.06));
+  padding: 0 3px;
+  border-radius: 3px;
+}
+.ng-card-title kbd,
+.ng-card-body kbd,
+.ng-t-input kbd,
+.ng-c-input kbd {
+  font-family: Consolas, "Courier New", monospace;
+  background-color: var(--b3-theme-background-hover, rgba(0, 0, 0, 0.06));
+  border: 1px solid var(--b3-border-color, rgba(0, 0, 0, 0.15));
+  border-radius: 3px;
+  padding: 0 4px;
+}
+/* 标签 / 链接 / 行内公式：沿用思源主题的语义颜色，不新增配色 */
+.ng-card-title .ng-tag,
+.ng-card-body .ng-tag,
+.ng-t-input .ng-tag,
+.ng-c-input .ng-tag {
+  color: var(--b3-protyle-inline-tag-color, var(--b3-theme-primary));
+}
+.ng-card-title .ng-math,
+.ng-card-body .ng-math,
+.ng-t-input .ng-math,
+.ng-c-input .ng-math {
+  font-family: "Cambria Math", "Times New Roman", serif;
+  font-style: italic;
+}
+.ng-card-title .ng-link,
+.ng-card-body .ng-link,
+.ng-t-input .ng-link,
+.ng-c-input .ng-link {
+  color: var(--b3-protyle-inline-link-color, var(--b3-theme-primary));
+  text-decoration: underline;
+}
+
 .ng-ph {
   opacity: 0.42;
 }
 
+/* 编辑框：contenteditable 直接显示排版后的富文本（不再是 <input>/<textarea> 里的标记串） */
 .ng-t-input,
 .ng-c-input {
   width: 100%;
@@ -367,17 +424,37 @@
   border-radius: 4px;
   background: var(--b3-theme-background);
   color: var(--b3-theme-on-background);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  cursor: text;
+}
+.ng-t-input:focus,
+.ng-c-input:focus {
+  outline: none;
+  border-color: var(--b3-theme-primary);
 }
 
 .ng-t-input {
   font-size: 15px;
-  font-weight: 500;
+  font-weight: 700;
   margin-bottom: 8px;
+  min-height: 1.6em;
 }
 
 .ng-c-input {
-  height: 112px;
-  resize: vertical;
+  min-height: 112px;
+  max-height: 320px;
+  overflow-y: auto;
+  line-height: 1.6;
+}
+
+/* 空白时的占位提示：contenteditable 没有原生 placeholder */
+.ng-t-input.is-empty::before,
+.ng-c-input.is-empty::before {
+  content: attr(data-ph);
+  opacity: 0.42;
+  pointer-events: none;
 }
 
 .ng-empty {
@@ -713,6 +790,15 @@
   pointer-events: auto;
 }
 
+/* 手机浏览器地址栏/底部工具栏会改变可视高度：有 dvh 时按真实可视高度铺满，
+   避免面板比屏幕高、底部卡片或卡片文字被浏览器工具栏切掉 */
+@supports (height: 100dvh) {
+  .ng-panel {
+    height: 100dvh;
+    bottom: auto;
+  }
+}
+
 /* 面板里所有按钮都按"轻点一下就该响应"处理：
    touch-action 关掉双击缩放等待，否则手机上第一下点击会被浏览器扣住约 300ms */
 .ng-panel button,
@@ -777,6 +863,7 @@ body.ng-panel-open .b3-snackbar {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
+  overflow: hidden;
 }
 
 .ng-panel-body > .ng-root {
@@ -894,15 +981,38 @@ body.ng-panel-open .b3-snackbar {
   padding: 10px 6px;
 }
 
+.ng-root.ng-mobile .ng-layout {
+  position: relative;
+  gap: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ng-root.ng-mobile .ng-main {
+  min-height: 0;
+  overflow: hidden;
+}
+
 .ng-root.ng-mobile .ng-grid {
   grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  align-content: start;
+  align-items: start;
   max-width: none;
   gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
 }
 
 .ng-root.ng-mobile .ng-card {
   min-height: 104px;
+  height: auto;
   padding: 12px 14px;
+  /* 手机上卡片按内容撑开，不能被裁切 */
+  overflow: visible;
+  word-break: break-word;
 }
 
 .ng-root.ng-mobile .ng-card-title {

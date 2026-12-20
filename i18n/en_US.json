@@ -35,6 +35,7 @@
   "refresh": "Refresh",
   "noBoard": "No board yet. Click \"New board\" to start.",
   "loadFail": "Failed to load board document",
+  "settingsSaveFail": "Failed to save settings, please try again",
   "saveFail": "Save failed: ${msg}",
   "docMissing": "The SiYuan document for this board is missing or was deleted. Click Refresh to reload.",
   "docNote": "Managed by Nine Grid Cards. Card data is stored in this document's attributes. You can edit the body directly; it syncs back when you return to the plugin or click Refresh.",

@@ -49,6 +49,7 @@ const FALLBACK = {
   refresh: "刷新",
   noBoard: "还没有九宫格，点「新建九宫格」开始",
   loadFail: "读取九宫格文档失败",
+  settingsSaveFail: "设置保存失败，请重试",
   saveFail: "保存失败：${msg}",
   docMissing: "找不到对应的思源文档，可能已被删除或移动。请点「刷新」重新载入。",
   docNote: "由九宫格卡片插件管理；卡片数据存于本文档属性。正文可以直接修改，回到插件或点「刷新」会同步回卡片。",
@@ -163,6 +164,30 @@ function toMs(v) {
   if (/^\d{10}$/.test(s)) return Number(s) * 1000;
   const t = Date.parse(s.replace(" ", "T"));
   return isNaN(t) ? 0 : t;
+}
+
+/* 给 SDK 存储读写加超时：思源 3.9 的 loadData 在个别异常下永远不回调，
+   设置对话框的确认这种交互路径不能无限等下去 */
+function withTimeout(p, ms, label) {
+  return new Promise(function (resolve, reject) {
+    let done = false;
+    const timer = setTimeout(function () {
+      if (done) return;
+      done = true;
+      reject(new Error((label || "timeout") + " timeout"));
+    }, ms);
+    Promise.resolve(p).then(function (v) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    }, function (e) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
 }
 
 function sqlEsc(s) {
@@ -1689,6 +1714,42 @@ class NineGridPlugin extends Plugin {
     this.refreshAll();
   }
 
+  /* 思源 3.9：插件私有存储（petal 目录下的 settings.json / meta.json / 备份 /
+     属性备份）一有改动就会通知插件。没有覆盖 onDataChanged 时，思源会**重载整个插件实例**；
+     可本插件每次保存设置或切九宫格都会写这些文件，于是自己一保存就把实例换成新的，
+     之前打开的对话框还挂在被销毁的旧实例上——点确认时保存调用直接失败、窗口也关不掉。
+     覆盖它：只静默同步别处写来的设置，不重载实例、不打断正在编辑的内容。 */
+  async onDataChanged(reason) {
+    if (this._onDataBusy) return;
+    this._onDataBusy = true;
+    try {
+      if (!this._dataReady || !this.settings) return;
+      const fresh = await this.loadSettings();
+      const cur = this.settings;
+      const freshIds = Array.isArray(fresh.boardIds) ? fresh.boardIds : [];
+      const curIds = Array.isArray(cur.boardIds) ? cur.boardIds : [];
+      const listChanged = freshIds.join(",") !== curIds.join(",");
+      Object.keys(fresh).forEach(function (k) {
+        /* 当前窗口正在看哪篇九宫格是各窗口自己的状态，不跟着别的窗口跳 */
+        if (k === "currentId") return;
+        cur[k] = fresh[k];
+      });
+      this._savedCache = this._savedCache || {};
+      this._savedCache[SETTINGS_FILE] = JSON.stringify(cur);
+      /* 别的窗口新建/删了九宫格才刷新列表；正在编辑卡片或有弹窗时不打扰 */
+      if (listChanged) {
+        const editing = document.querySelector(".ng-card.is-editing");
+        if (!editing && !(this._dialogs && this._dialogs.length)) {
+          this.reloadBoards().catch(function (e) { console.warn("[nine-grid] onDataChanged reload failed", e); });
+        }
+      }
+    } catch (e) {
+      console.warn("[nine-grid] onDataChanged failed", e);
+    } finally {
+      this._onDataBusy = false;
+    }
+  }
+
   onunload() {
     try {
       if (this._syncTimer) { clearInterval(this._syncTimer); this._syncTimer = 0; }
@@ -1698,6 +1759,11 @@ class NineGridPlugin extends Plugin {
       if (typeof document !== "undefined" && document.removeEventListener && this._onSyncVisible) {
         document.removeEventListener("visibilitychange", this._onSyncVisible);
       }
+    } catch (e) {}
+    /* 插件被停用/真正重载时，把本插件还开着的对话框一起收掉，别留下点不动的僵尸窗口 */
+    try {
+      (this._dialogs || []).slice().forEach(function (d) { try { d.destroy(); } catch (e) {} });
+      this._dialogs = [];
     } catch (e) {}
     /* 故意不在此保存数据：思源同步回滚时会用旧配置覆盖新配置 */
     /* 但面板要收掉：插件被停用后留着全屏覆盖层，界面就点不动了 */
@@ -1719,9 +1785,12 @@ class NineGridPlugin extends Plugin {
 
   async loadSettings() {
     let raw = null;
-    try { raw = await this.loadData(SETTINGS_FILE); } catch (e) { raw = null; }
+    try { raw = await withTimeout(this.loadData(SETTINGS_FILE), 8000, "load settings"); } catch (e) { raw = null; }
     const out = Object.assign({}, DEFAULT_SETTINGS, raw && typeof raw === "object" ? raw : {});
     out.parentPath = normalizePath(out.parentPath || DEFAULT_SETTINGS.parentPath);
+    /* 记下磁盘上的这份：没改动就再点确认时不重复写文件（每次写 petal 都会触发思源广播变更） */
+    this._savedCache = this._savedCache || {};
+    this._savedCache[SETTINGS_FILE] = JSON.stringify(out);
     return out;
   }
 
@@ -1729,21 +1798,39 @@ class NineGridPlugin extends Plugin {
     const current = JSON.stringify(payload);
     if (current === this._savedCache[fileName]) return false;
     try {
-      const old = await this.loadData(fileName);
+      const old = await withTimeout(this.loadData(fileName), 8000, "load old data");
       if (old && typeof old === "object" && Object.keys(old).length) {
-        let meta = await this.loadData(META_FILE);
+        let meta = await withTimeout(this.loadData(META_FILE), 8000, "load meta");
         if (!meta || typeof meta !== "object") meta = { slot: 0 };
         const slot = (meta.slot || 0) % 5;
-        await this.saveData(fileName + ".bak." + slot + ".json", old);
+        await withTimeout(this.saveData(fileName + ".bak." + slot + ".json", old), 8000, "save backup");
         meta.slot = slot + 1;
-        await this.saveData(META_FILE, meta);
+        await withTimeout(this.saveData(META_FILE, meta), 8000, "save meta");
       }
     } catch (e) {
       console.warn("[nine-grid] backup failed", e);
     }
-    await this.saveData(fileName, payload);
+    await withTimeout(this.saveData(fileName, payload), 8000, "save data");
     this._savedCache[fileName] = current;
     return true;
+  }
+
+  /* 创建并记下插件打开的对话框。插件真正被重载/停用时，旧实例上的弹窗如果
+     还留在页面上就成了点不动的僵尸，这里由 onunload 统一关掉。 */
+  newDialog(opts) {
+    const dialog = new Dialog(opts);
+    const self = this;
+    this._dialogs = this._dialogs || [];
+    this._dialogs.push(dialog);
+    const raw = dialog.destroy;
+    if (typeof raw === "function") {
+      dialog.destroy = function (o) {
+        const i = self._dialogs.indexOf(dialog);
+        if (i >= 0) self._dialogs.splice(i, 1);
+        return raw.call(dialog, o);
+      };
+    }
+    return dialog;
   }
 
   async listNotebooks() {
@@ -2523,7 +2610,7 @@ class NineGridPlugin extends Plugin {
         btn.addEventListener("click", function () {
           plugin.currentId = b.id;
           plugin.settings.currentId = b.id;
-          plugin.safeSave(SETTINGS_FILE, plugin.settings);
+          plugin.safeSave(SETTINGS_FILE, plugin.settings).catch(function (e) { console.warn("[nine-grid] save settings failed", e); });
           plugin.openGridTab();
           plugin.refreshAll();
         });
@@ -2720,7 +2807,7 @@ class NineGridPlugin extends Plugin {
       btn.classList.toggle("is-active", btn.getAttribute("data-view") === view);
       btn.addEventListener("click", function () {
         plugin.settings.listView = btn.getAttribute("data-view");
-        plugin.safeSave(SETTINGS_FILE, plugin.settings);
+        plugin.safeSave(SETTINGS_FILE, plugin.settings).catch(function (e) { console.warn("[nine-grid] save settings failed", e); });
         root.querySelectorAll(".ng-view-btn").forEach(function (b) { b.classList.remove("is-active"); });
         btn.classList.add("is-active");
         plugin.renderSide(root);
@@ -2744,7 +2831,7 @@ class NineGridPlugin extends Plugin {
       /* 移动端抽屉开合只是临时状态，不写进设置，免得影响桌面端布局 */
       if (mobile) return;
       plugin.settings.sideHidden = hidden;
-      plugin.safeSave(SETTINGS_FILE, plugin.settings);
+      plugin.safeSave(SETTINGS_FILE, plugin.settings).catch(function (e) { console.warn("[nine-grid] save settings failed", e); });
     });
 
     /* 移动端：点遮罩收起抽屉 */
@@ -2931,7 +3018,7 @@ class NineGridPlugin extends Plugin {
     this.currentId = id;
     this.settings.currentId = id;
     this.lastCardIndex = null;
-    this.safeSave(SETTINGS_FILE, this.settings);
+    this.safeSave(SETTINGS_FILE, this.settings).catch(function (e) { console.warn("[nine-grid] save settings failed", e); });
     /* 列表只切选中态，不重排不重建：否则点击后条目会跳位置 */
     root.querySelectorAll(".ng-item").forEach(function (el) {
       el.classList.toggle("is-active", el.getAttribute("data-id") === id);
@@ -3095,7 +3182,7 @@ class NineGridPlugin extends Plugin {
 
   promptDialog(titleText, label, defaultValue, onConfirm, wide) {
     const plugin = this;
-    const dialog = new Dialog({
+    const dialog = this.newDialog({
       title: titleText,
       content:
         '<div class="b3-dialog__content">' +
@@ -3147,7 +3234,7 @@ class NineGridPlugin extends Plugin {
     const defaultCat = presetCat || (current ? this.categoryOf(current) : "");
     const cats = this.knownCategories();
     const listId = "ng-cat-" + String(Date.now());
-    const dialog = new Dialog({
+    const dialog = this.newDialog({
       title: this.t("newBoard"),
       content:
         '<div class="b3-dialog__content">' +
@@ -3272,7 +3359,7 @@ class NineGridPlugin extends Plugin {
     const current = this.currentBoard();
     const cats = this.knownCategories();
     const listId = "ng-newcat-" + String(Date.now());
-    const dialog = new Dialog({
+    const dialog = this.newDialog({
       title: this.t("newCategory"),
       content:
         '<div class="b3-dialog__content">' +
@@ -3402,7 +3489,7 @@ class NineGridPlugin extends Plugin {
     const plugin = this;
     const meta = this.currentBoard();
     if (!meta) return;
-    const dialog = new Dialog({
+    const dialog = this.newDialog({
       title: this.t("deleteBoard"),
       content:
         '<div class="b3-dialog__content ft__breakword">' + esc(this.t("deleteConfirm", { name: meta.name })) + '</div>' +
@@ -3414,22 +3501,37 @@ class NineGridPlugin extends Plugin {
       width: "440px"
     });
     dialog.element.querySelector(".b3-button--cancel").addEventListener("click", function () { dialog.destroy(); });
-    dialog.element.querySelector(".ng-ok").addEventListener("click", async function () {
-      const docId = await plugin.resolveDocId(meta.id);
-      if (!docId) { showMessage(plugin.t("docMissing")); dialog.destroy(); return; }
-      /* 3.8+ 用 ByID 接口，避免 removeDoc 按路径定位触发歧义 */
-      const res = await plugin.api("/api/filetree/removeDocByID", {
-        id: docId
-      });
-      if (!res || res.code !== 0) { showMessage(plugin.t("saveFail", { msg: (res && res.msg) || "" })); return; }
-      if (Array.isArray(plugin.settings.boardIds)) {
-        plugin.settings.boardIds = plugin.settings.boardIds.filter(function (x) { return x !== docId && x !== meta.id; });
-        await plugin.safeSave(SETTINGS_FILE, plugin.settings);
+    const delOk = dialog.element.querySelector(".ng-ok");
+    delOk.addEventListener("click", async function () {
+      if (delOk.disabled) return;
+      delOk.disabled = true;
+      dialog.element.querySelector(".b3-button--cancel").disabled = true;
+      try {
+        const docId = await plugin.resolveDocId(meta.id);
+        if (!docId) { showMessage(plugin.t("docMissing")); dialog.destroy(); return; }
+        /* 3.8+ 用 ByID 接口，避免 removeDoc 按路径定位触发歧义 */
+        const res = await plugin.api("/api/filetree/removeDocByID", {
+          id: docId
+        });
+        if (!res || res.code !== 0) { showMessage(plugin.t("saveFail", { msg: (res && res.msg) || "" })); return; }
+        if (Array.isArray(plugin.settings.boardIds)) {
+          plugin.settings.boardIds = plugin.settings.boardIds.filter(function (x) { return x !== docId && x !== meta.id; });
+          await plugin.safeSave(SETTINGS_FILE, plugin.settings);
+        }
+        plugin.currentId = null;
+        plugin.lastCardIndex = null;
+        dialog.destroy();
+        await plugin.reloadBoards();
+      } catch (e) {
+        console.warn("[nine-grid] delete board failed", e);
+        showMessage(String((e && e.message) || plugin.t("loadFail")));
+      } finally {
+        if (dialog.element && dialog.element.isConnected) {
+          delOk.disabled = false;
+          const cb = dialog.element.querySelector(".b3-button--cancel");
+          if (cb) cb.disabled = false;
+        }
       }
-      plugin.currentId = null;
-      plugin.lastCardIndex = null;
-      dialog.destroy();
-      await plugin.reloadBoards();
     });
   }
 
@@ -3447,7 +3549,7 @@ class NineGridPlugin extends Plugin {
      用户主动勾选 → 弹窗确认 → 逐个真实删除 → 实时反馈，失败项保留可重试。 */
   openAssetManager() {
     const plugin = this;
-    const dialog = new Dialog({
+    const dialog = this.newDialog({
       title: this.t("manageAssets"),
       content:
         '<div class="b3-dialog__content ng-assets">' +
@@ -3519,7 +3621,7 @@ class NineGridPlugin extends Plugin {
       const safe = names.filter(isExportAssetName);
       if (!safe.length) { showMessage(plugin.t("assetsLoadFail", { msg: "invalid selection" })); return; }
 
-      const confirmDlg = new Dialog({
+      const confirmDlg = plugin.newDialog({
         title: plugin.t("manageAssets"),
         content:
           '<div class="b3-dialog__content ft__breakword">' + esc(plugin.t("assetsConfirm", { n: String(safe.length) })) + '</div>' +
@@ -3536,32 +3638,36 @@ class NineGridPlugin extends Plugin {
         delBtn.disabled = true;
         let ok = 0, fail = 0;
         const total = safe.length;
-        for (let i = 0; i < total; i++) {
-          const name = safe[i];
-          const status = listEl.querySelector(".ng-assets-status");
-          if (status) status.textContent = plugin.t("assetsDeleting", { done: String(i + 1), total: String(total) });
-          /* 第四次校验：路径由插件固定目录 + 已白名单文件名拼成，不接受任何外部路径 */
-          const res = await plugin.api("/api/file/removeFile", { path: ASSET_DIR + "/" + name });
-          if (res && res.code === 0) {
-            ok++;
-            const row = listEl.querySelector('.ng-assets-box[value="' + CSS.escape(name) + '"]');
-            if (row) row.closest(".ng-assets-row").remove();
-          } else {
-            fail++;
-            showMessage(plugin.t("assetsDeleteFail", { msg: (res && res.msg) || "" }));
+        try {
+          for (let i = 0; i < total; i++) {
+            const name = safe[i];
+            const status = listEl.querySelector(".ng-assets-status");
+            if (status) status.textContent = plugin.t("assetsDeleting", { done: String(i + 1), total: String(total) });
+            /* 第四次校验：路径由插件固定目录 + 已白名单文件名拼成，不接受任何外部路径 */
+            let res = null;
+            try { res = await plugin.api("/api/file/removeFile", { path: ASSET_DIR + "/" + name }); } catch (err) { res = null; }
+            if (res && res.code === 0) {
+              ok++;
+              const row = listEl.querySelector('.ng-assets-box[value="' + CSS.escape(name) + '"]');
+              if (row) row.closest(".ng-assets-row").remove();
+            } else {
+              fail++;
+              showMessage(plugin.t("assetsDeleteFail", { msg: (res && res.msg) || "" }));
+            }
           }
+        } finally {
+          const finalStatus = listEl.querySelector(".ng-assets-status");
+          if (finalStatus) {
+            finalStatus.textContent = fail === 0
+              ? plugin.t("assetsDeleted", { n: String(ok) })
+              : plugin.t("assetsPartial", { ok: String(ok), fail: String(fail) });
+          }
+          allBox.checked = false;
+          allBox.indeterminate = false;
+          updateState();
+          const left = listEl.querySelectorAll(".ng-assets-box").length;
+          if (left === 0) listEl.innerHTML = '<div class="ng-field-tip">' + esc(plugin.t("assetsEmpty")) + '</div>';
         }
-        const finalStatus = listEl.querySelector(".ng-assets-status");
-        if (finalStatus) {
-          finalStatus.textContent = fail === 0
-            ? plugin.t("assetsDeleted", { n: String(ok) })
-            : plugin.t("assetsPartial", { ok: String(ok), fail: String(fail) });
-        }
-        allBox.checked = false;
-        allBox.indeterminate = false;
-        updateState();
-        const left = listEl.querySelectorAll(".ng-assets-box").length;
-        if (left === 0) listEl.innerHTML = '<div class="ng-field-tip">' + esc(plugin.t("assetsEmpty")) + '</div>';
       });
     });
   }
@@ -3569,7 +3675,7 @@ class NineGridPlugin extends Plugin {
   openSettings() {
     const plugin = this;
     const s = this.settings;
-    const dialog = new Dialog({
+    const dialog = this.newDialog({
       title: this.t("settings"),
       content:
         '<div class="b3-dialog__content ng-settings">' +
@@ -3616,16 +3722,27 @@ class NineGridPlugin extends Plugin {
     /* 「在思源中打开该目录」：让用户亲眼看到存放目录是文档树里的一篇真实文档，
        而不是插件凭空造出来的一个设置项。目录还没建时不乱建，只说明情况。 */
     dialog.element.querySelector(".ng-s-open-dir").addEventListener("click", async function () {
-      const id = await plugin.resolveParentDocId();
-      if (!id) { showMessage(plugin.t("dirMissing")); return; }
-      dialog.destroy();
-      plugin.openDocById(id);
+      try {
+        const id = await plugin.resolveParentDocId();
+        if (!id) { showMessage(plugin.t("dirMissing")); return; }
+        dialog.destroy();
+        plugin.openDocById(id);
+      } catch (e) {
+        console.warn("[nine-grid] open parent dir failed", e);
+        showMessage(String((e && e.message) || plugin.t("dirMissing")));
+      }
     });
     dialog.element.querySelector(".ng-s-assets").addEventListener("click", function () {
       dialog.destroy();
       plugin.openAssetManager();
     });
-    dialog.element.querySelector(".ng-ok").addEventListener("click", async function () {
+    const okBtn = dialog.element.querySelector(".ng-ok");
+    const cancelBtn = dialog.element.querySelector(".b3-button--cancel");
+    okBtn.addEventListener("click", async function () {
+      /* 防连点：保存期间按钮禁用，避免一次点击写出多轮备份/设置 */
+      if (okBtn.disabled) return;
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
       const prevNotebook = plugin.settings.notebook;
       const prevPath = plugin.settings.parentPath;
       plugin.settings.notebook = nbSelect.value || plugin.settings.notebook;
@@ -3652,12 +3769,19 @@ class NineGridPlugin extends Plugin {
         plugin.boards = [];
         plugin.currentId = null;
       }
-      await plugin.safeSave(SETTINGS_FILE, plugin.settings);
+      try {
+        await plugin.safeSave(SETTINGS_FILE, plugin.settings);
+      } catch (e) {
+        console.error("[nine-grid] save settings failed", e);
+        showMessage(plugin.t("settingsSaveFail"));
+      }
+      /* 不管保存成功与否都关掉设置框：失败时上面已经提示，
+         不能把窗口留在屏幕上让用户反复点确认关不掉 */
       dialog.destroy();
       if (moved) {
         /* 只重新加载，不在这里建目录：空目录等第一次新建九宫格时再建，
            否则一换笔记本就在文档树里凭空多出一篇空笔记。 */
-        await plugin.reloadBoards();
+        try { await plugin.reloadBoards(); } catch (e) { console.warn("[nine-grid] reload boards failed", e); }
       }
     });
   }
@@ -3960,7 +4084,7 @@ class NineGridPlugin extends Plugin {
         '<button type="button" class="b3-button ng-copypath">' + esc(this.t("copyPath")) + '</button>' +
         '<span class="fn__space"></span>' +
         '<button type="button" class="b3-button b3-button--text ng-close">' + esc(this.t("confirm")) + '</button>';
-    const dialog = new Dialog({
+    const dialog = this.newDialog({
       title: this.t("exportImage"),
       content:
         '<div class="b3-dialog__content ng-export-dialog">' +
@@ -4097,7 +4221,8 @@ NineGridPlugin._test = {
   richDomRuns: richDomRuns,
   richTrimRuns: richTrimRuns,
   richWrap: richWrap,
-  richDrawLines: richDrawLines
+  richDrawLines: richDrawLines,
+  withTimeout: withTimeout
 };
 
 module.exports = NineGridPlugin;

@@ -21,7 +21,7 @@ const FALLBACK = {
   titlePlaceholder: "标题",
   contentPlaceholder: "写下想法…",
   centerTitle: "中心主题",
-  hint: "单击卡片编辑，失焦自动保存；数据以文档属性为准，正文九宫格仅供查看",
+  hint: "单击卡片编辑，失焦自动保存；也可在思源里直接改正文，回到插件或点「刷新」会同步回卡片",
   exportSuccess: "图片已导出",
   exportFail: "导出失败",
   saved: "已保存",
@@ -51,7 +51,8 @@ const FALLBACK = {
   loadFail: "读取九宫格文档失败",
   saveFail: "保存失败：${msg}",
   docMissing: "找不到对应的思源文档，可能已被删除或移动。请点「刷新」重新载入。",
-  docNote: "由九宫格卡片插件管理；卡片数据存于本文档属性，正文九宫格仅供查看。",
+  docNote: "由九宫格卡片插件管理；卡片数据存于本文档属性。正文可以直接修改，回到插件或点「刷新」会同步回卡片。",
+  clearGuard: "检测到九宫格数据即将全部变空，已停止保存以保护已有笔记；如果确实要清空，请逐格修改并至少保留一格内容。",
   clickToExportSingle: "请单击要导出的卡片",
   assetsSaved: "图片已写入素材库",
   assetsFail: "写入素材库失败",
@@ -243,7 +244,7 @@ function parseCell(raw) {
   return { title: title, content: content, color: "" };
 }
 
-/* 每个格子都渲染成一张有底色/边框的卡片。空格子也保留完整卡片外观，
+/* 每个格子渲染成一张有底色/边框的卡片。空格子也保留完整卡片外观，
    这样无论填了几格，正文始终是稳定的 3×3，不会因为空格子塌缩成两列。 */
 function cellStyle(isCenter) {
   const base = "flex: 1 1 0; min-width: 0; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; min-height: 5.5em; ";
@@ -252,17 +253,72 @@ function cellStyle(isCenter) {
     : base + "background-color: var(--b3-theme-surface); border: 1px solid var(--b3-border-color);";
 }
 
-function cellMarkdown(cell, isCenter) {
-  const title = String(cell && cell.title || "").replace(/\s+/g, " ").replace(/\|/g, "\\|").replace(/\*\*/g, "").trim();
-  const content = String(cell && cell.content || "").replace(/\r?\n/g, "<br>").replace(/\|/g, "\\|").trim();
-  const head = title ? "**" + title + "**" : "**&nbsp;**";
-  const body = head + "<br>" + (content || "&nbsp;");
-  /* 块级 IAL 必须独占紧贴的下一行，贴在行尾会被当成正文原样显示 */
-  return body + '\n{: style="' + cellStyle(isCenter) + '"}';
+/* 把用户文字写进正文前的行内转义：保证思源把卡片文字当纯文本显示，回读时能一字不差还原。
+   本轮不做加粗/斜体/颜色/高亮等富文本（后续版本再加），先把内容完整、稳定放在第一位。 */
+function escapeInline(s) {
+  /* 纯文本写回思源：用 Markdown 反斜杠转义（思源回读 kramdown 时原样保留反斜杠），
+     首字符若会触发块级语法（标题/引用/列表/分隔线/有序列表）也一并转义。 */
+  let t = String(s == null ? "" : s);
+  t = t.replace(/[\\`*_\[\]{}~|!$#^=<>]/g, function (c) { return "\\" + c; });
+  /* 行首 + / - 会触发列表，有序列表数字加 . / ) 也要转义（放在全局转义之后，避免二次转义反斜杠） */
+  t = t.replace(/^(\s*)([+\-])/, function (_, sp, c) { return sp + "\\" + c; });
+  t = t.replace(/^(\s*\d+)([.)])(\s)/, function (_, d, dot, sp) { return d + "\\" + dot + sp; });
+  return t;
+}
+/* 行内 span 文本编码：思源 TextMark 的正文按 HTML 实体存储（KeepEscaped），
+   数字实体能保证 * _ ~ ^ = ` # $ [ ] ( ) { } | ! 等 Markdown 字符原样显示；
+   反斜杠写成两个实体，避免它把紧跟的特殊字符实体"吃掉"。 */
+function encodeRichText(s) {
+  return String(s == null ? "" : s).replace(/[&<>"'*_~^=`#\[\](){}|!\\$]/g, function (c) {
+    return "&#" + c.charCodeAt(0) + ";";
+  });
+}
+/* HTML 属性值编码（data-href / data-content） */
+function encodeRichAttr(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+    return "&#" + c.charCodeAt(0) + ";";
+  });
+}
+function richDecodeEnt(s) {
+  return String(s == null ? "" : s).replace(/&(#x[0-9a-fA-F]+|#\d+|nbsp|lt|gt|amp|quot|apos|#39);/g, function (m, e) {
+    const k = e.toLowerCase();
+    if (k === "nbsp") return " ";
+    if (k === "lt") return "<";
+    if (k === "gt") return ">";
+    if (k === "amp") return "&";
+    if (k === "quot") return '"';
+    if (k === "apos" || k === "#39") return "'";
+    if (k.charAt(0) === "#") {
+      const cp = k.charAt(1) === "x" ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
+      if (isNaN(cp) || cp <= 0 || cp > 0x10ffff) return m;
+      try { return String.fromCodePoint(cp); } catch (err) { return m; }
+    }
+    return m;
+  });
 }
 
-/* 生成思源原生超级块九宫格：外层 row（3 行竖排），每行内层 col（3 格横排）；
-   写入顺序与视觉顺序一致（行优先）：0/1/2 第一行，3/4/5 第二行，6/7/8 第三行，
+/* 每张卡片 = 一个纵向超级块容器（卡片底色/边框/圆角/内边距都在容器上），
+   标题段落和正文段落都在容器内部。这样在思源文档里于卡片内按回车，只会在卡片容器内
+   新增一个段落（仍有卡片底色、留在卡片里），不会出现无样式的裸行把下面的卡片挤下去。 */
+function cellMarkdown(cell, isCenter, idx) {
+  const title = String(cell && cell.title || "").replace(/\s+/g, " ").trim();
+  const content = String(cell && cell.content || "").replace(/\r\n?/g, "\n").trim();
+  /* 标题/正文用富文本写回思源，保留加粗/斜体/下划线/删除线/高亮/颜色；
+     空标题仍用稳定的 **&nbsp;** 占位，保证回读一致。 */
+  const titleKram = title ? richToKramdown(ensureBold(title)) : "**&nbsp;**";
+  const lines = ["{{{col", titleKram];
+  const paras = content ? content.split("\n") : [];
+  for (let i = 0; i < paras.length; i++) {
+    lines.push(paras[i] ? richToKramdown(paras[i]) : "&nbsp;");
+  }
+  if (!paras.length) lines.push("&nbsp;");
+  lines.push("}}}");
+  lines.push('{: custom-ng-i="' + idx + '" style="' + cellStyle(isCenter) + '"}');
+  return lines.join("\n");
+}
+
+/* 生成思源原生超级块九宫格：外层 row（3 列并排），每列是 col（3 张卡片竖排）；
+   写入顺序与视觉顺序一致（列优先）：0/1/2 第一列，3/4/5 第二列，6/7/8 第三列，
    因此格 5（idx=4）位于正中。 */
 function buildMarkdown(board, note, imageLine) {
   const parts = [];
@@ -273,7 +329,7 @@ function buildMarkdown(board, note, imageLine) {
     parts.push("{{{col");
     for (let c = 0; c < 3; c++) {
       const idx = r * 3 + c;
-      parts.push(cellMarkdown(board.cells[idx], idx === 4));
+      parts.push(cellMarkdown(board.cells[idx], idx === 4, idx));
     }
     parts.push("}}}");
   }
@@ -282,8 +338,8 @@ function buildMarkdown(board, note, imageLine) {
   return parts.join("\n");
 }
 
-/* 解析九宫格：优先读超级块里 **标题**<br>正文 的段落（列优先写入，按列还原），
-   并兼容旧版 3×3 表格。不依赖超级块 kramdown 的具体标记写法。 */
+/* 解析九宫格：优先读超级块里 **标题**<br>正文 的段落，并兼容旧版 3×3 表格。
+   这是旧格式兜底（仅在文档没有任何属性存档时使用）。 */
 function parseMarkdown(kramdown) {
   const lines = String(kramdown || "").split(/\r?\n/);
   const imageLine = (lines.find(function (l) { return /^\s*!\[[^\]]*\]\(assets\//.test(l); }) || "").trim();
@@ -293,7 +349,6 @@ function parseMarkdown(kramdown) {
   const cells = [];
   for (let i = 0; i < 9; i++) cells.push({ title: "", content: "", color: "" });
   if (cellTexts.length) {
-    /* 正文按行优先顺序写入，直接按下标还原（旧版按列优先的文档有属性数据优先，不会走到这里） */
     for (let i = 0; i < Math.min(9, cellTexts.length); i++) {
       cells[i] = parseCell(cellTexts[i]);
     }
@@ -308,6 +363,1032 @@ function parseMarkdown(kramdown) {
     }
   }
   return { cells: cells, note: notes[0] || "", imageLine: imageLine };
+}
+
+/* 正文与属性同步状态用的轻量哈希（djb2 + 长度）。只用于比较，不做安全用途 */
+function dataHash(s) {
+  const str = String(s == null ? "" : s);
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
+  return h.toString(16) + "-" + str.length;
+}
+
+/* 把九宫格数据规范化后哈希：属性原始 JSON 的空白/字段顺序或 color 缺省都不影响结果 */
+function boardDataHash(cells, note, imageLine) {
+  const norm = (Array.isArray(cells) ? cells : []).map(function (c) {
+    return { title: String(c && c.title || ""), content: String(c && c.content || "") };
+  });
+  return dataHash(JSON.stringify({ cells: norm, note: String(note || ""), imageLine: String(imageLine || "") }));
+}
+
+function decodeEntities(s) {
+  return String(s == null ? "" : s)
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/* 思源 kramdown 会把正文里的 markdown 特殊字符转义，回读时还原，避免和卡片原文对不上 */
+function unescapeMd(s) {
+  return String(s == null ? "" : s).replace(/\\([\\`*_{}\[\]()#+\-.!~>|])/g, "$1");
+}
+
+function plainText(s) {
+  return decodeEntities(unescapeMd(String(s == null ? "" : s).replace(/<br\s*\/?>/gi, "\n").replace(/\\\|/g, "|"))).trim();
+}
+
+/* ===== 富文本引擎 =====
+   cells 的 title/content 存「规范化行内标记串」：
+     **粗体**  *斜体*  <u>下划线</u>  ~~删除线~~  ==高亮==  <c2>颜色</c>（c2=思源 font-color2，也可 <c:#rrggbb>颜色</c>）
+   一套 runs 同时驱动：插件界面 HTML、导出 PNG 绘制、写回思源 kramdown、以及内容比较，
+   避免五条链路各写一套解析导致显示/导出/保存互相打架。 */
+const RICH_FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+const RICH_PALETTE = {
+  1: "#999999", 2: "#d23b2e", 3: "#c78500", 4: "#2f8f4e", 5: "#1f6fb5", 6: "#7a4fb5",
+  7: "#b53b7a", 8: "#5b6573", 9: "#8a5a2b", 10: "#1f8a8a", 11: "#b5651f", 12: "#5c6bc0",
+  13: "#7cb342", 14: "#8e24aa", 15: "#455a64"
+};
+/* 思源背景色 --b3-font-backgroundN（浅色系），canvas 兜底用 */
+const RICH_BG_PALETTE = {
+  1: "#f2f3f5", 2: "#fbe9e7", 3: "#fff4e5", 4: "#e9f7ef", 5: "#e8f1fb", 6: "#f1eafb",
+  7: "#fbeaf2", 8: "#eef0f3", 9: "#f6efe7", 10: "#e6f4f4", 11: "#fff6dd", 12: "#eef0fc",
+  13: "#f0f7e6", 14: "#f5eafa", 15: "#eceff1"
+};
+function richStyle(css) {
+  const out = {};
+  let s = String(css || "");
+  /* IAL 里常见 style="color: ...;" 这种带引号外壳的写法，先取引号内的 CSS 声明 */
+  const sm = /\bstyle\s*=\s*"([^"]*)"/i.exec(s);
+  if (sm) s = sm[1];
+  else s = s.replace(/^style\s*=\s*/i, "").replace(/^["']|["']$/g, "");
+  s.split(/[;\n]/).forEach(function (item) {
+    /* 字号：思源 span 里是 font-size: 20px */
+    const fm = /^\s*font-size\s*:\s*(\d+(?:\.\d+)?)\s*px\s*$/i.exec(item);
+    if (fm) { out.fs = Math.round(Number(fm[1])); return; }
+    const m = /^\s*(color|background-color)\s*:\s*([^;]+?)\s*$/i.exec(item);
+    if (!m) return;
+    const v = m[2].trim();
+    /* 前景色支持 --b3-font-colorN；背景色额外支持 --b3-font-backgroundN */
+    const okc = /^var\(--b3-font-color\d+\)$/i.test(v) || /^#[0-9a-f]{3,8}$/i.test(v);
+    const okbg = okc || /^var\(--b3-font-background\d+\)$/i.test(v);
+    const key = m[1].toLowerCase() === "color" ? "c" : "bg";
+    if (key === "c" && okc) out.c = v;
+    else if (key === "bg" && okbg) out.bg = v;
+  });
+  return out;
+}
+function richCssBg(v) {
+  if (!v) return "";
+  if (/^#[0-9a-f]{3,8}$/i.test(v)) return v;
+  const m = /^var\(--b3-font-(?:color|background)(\d+)\)$/i.exec(v);
+  return m ? "var(--b3-font-background" + m[1] + ")" : "";
+}
+function richCssColor(v) {
+  if (!v) return "";
+  if (/^#[0-9a-f]{3,8}$/i.test(v)) return v;
+  const m = /^var\(--b3-font-color(\d+)\)$/i.exec(v);
+  return m ? "var(--b3-font-color" + m[1] + ")" : "";
+}
+function richCanvasColor(v, fallback) {
+  const c = richCssColor(v);
+  if (!c) return fallback;
+  const m = /^var\(--b3-font-color(\d+)\)$/i.exec(c);
+  if (!m) return c;
+  try {
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const got = window.getComputedStyle(document.documentElement).getPropertyValue("--b3-font-color" + m[1]).trim();
+      if (got) return got;
+    }
+  } catch (e) {}
+  return RICH_PALETTE[m[1]] || fallback;
+}
+function richCanvasBg(v, fallback) {
+  const c = richCssBg(v);
+  if (!c) return fallback;
+  const m = /^var\(--b3-font-background(\d+)\)$/i.exec(c);
+  if (!m) return c;
+  try {
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      const got = window.getComputedStyle(document.documentElement).getPropertyValue("--b3-font-background" + m[1]).trim();
+      if (got) return got;
+    }
+  } catch (e) {}
+  return RICH_BG_PALETTE[m[1]] || fallback;
+}
+/* 旧版写回曾把 <u>/<sub>/<span> 等标签在文档里存成转义实体（&lt;u&gt;），导致思源显示源码。
+   这里把真实 span 之外的这类实体恢复成标签语法，让旧数据也能被继续识别；span 内部的实体不动。 */
+function recoverEscapedTags(s) {
+  let out = "", i = 0;
+  const stack = [];
+  while (i < s.length) {
+    const rest = s.slice(i);
+    let m;
+    if ((m = /^<span\b[^>]*>/i.exec(rest))) { stack.push("real"); out += m[0]; i += m[0].length; continue; }
+    if ((m = /^<\/span\s*>/i.exec(rest)) && stack.length && stack[stack.length - 1] === "real") { stack.pop(); out += m[0]; i += m[0].length; continue; }
+    if ((m = /^&lt;(\/?(?:span|sub|sup|kbd|code|u|s|mark|strong|em|i|b|del|strike)\b[^&]*?)&gt;/i.exec(rest))) {
+      const raw = m[1];
+      const isSpanOpen = /^span\b/i.test(raw);
+      const isSpanClose = /^\/span\s*$/i.test(raw);
+      const top = stack.length ? stack[stack.length - 1] : "";
+      if (!stack.length) {
+        const tag = "<" + raw.replace(/&quot;/gi, '"').replace(/&(?:#39|apos);/gi, "'").replace(/&amp;/gi, "&") + ">";
+        if (isSpanOpen) stack.push("esc");
+        out += tag; i += m[0].length; continue;
+      }
+      if (top === "esc" && isSpanClose) {
+        stack.pop(); out += "</span>"; i += m[0].length; continue;
+      }
+    }
+    out += s[i]; i++;
+  }
+  return out;
+}
+/* 识别思源回读 kramdown 里被保护空格包住的标记文本，返回字面内容 + 标记集合 */
+const RICH_PADDED_AFTER = "(?=\\s*(?:<\\/|\\*\\*|\\*|~~|==|\\{\\:|$))";
+const RICH_PADDED_PATTERNS = [
+  [new RegExp("^\\*\\*\\*\\s([\\s\\S]*?)\\s\\*\\*\\*" + RICH_PADDED_AFTER), { b: true, i: true }],
+  [new RegExp("^\\*\\*\\s([\\s\\S]*?)\\s\\*\\*" + RICH_PADDED_AFTER), { b: true }],
+  [new RegExp("^~~\\s([\\s\\S]*?)\\s~~" + RICH_PADDED_AFTER), { s: true }],
+  [new RegExp("^==\\s([\\s\\S]*?)\\s==" + RICH_PADDED_AFTER), { m: true }],
+  [new RegExp("^\\*\\s([\\s\\S]*?)\\s\\*" + RICH_PADDED_AFTER), { i: true }],
+  [new RegExp("^_\\s([\\s\\S]*?)\\s_" + RICH_PADDED_AFTER), { i: true }],
+  [/^<u>\s([\s\S]*?)\s<\/u>/, { u: true }],
+  [/^<sub>\s([\s\S]*?)\s<\/sub>/, { sub: true }],
+  [/^<sup>\s([\s\S]*?)\s<\/sup>/, { sup: true }],
+  [/^<kbd>\s([\s\S]*?)\s<\/kbd>/, { kbd: true }],
+  /* 兜底：标记处于句中最常见形态（闭合符后面还有普通文字） */
+  [/^\*\*\*\s([\s\S]*?)\s\*\*\*/, { b: true, i: true }],
+  [/^\*\*\s([\s\S]*?)\s\*\*/, { b: true }],
+  [/^~~\s([\s\S]*?)\s~~/, { s: true }],
+  [/^==\s([\s\S]*?)\s==/, { m: true }],
+  [/^\*\s([\s\S]*?)\s\*/, { i: true }],
+  [/^_\s([\s\S]*?)\s_/, { i: true }],
+  [/^<u>\s([\s\S]*?)\s<\/u>/, { u: true }],
+  [/^<sub>\s([\s\S]*?)\s<\/sub>/, { sub: true }],
+  [/^<sup>\s([\s\S]*?)\s<\/sup>/, { sup: true }],
+  [/^<kbd>\s([\s\S]*?)\s<\/kbd>/, { kbd: true }]
+];
+function richPaddedRun(rest) {
+  for (let z = 0; z < RICH_PADDED_PATTERNS.length; z++) {
+    const m = RICH_PADDED_PATTERNS[z][0].exec(rest);
+    if (m) return { text: m[1], flags: RICH_PADDED_PATTERNS[z][1], len: m[0].length };
+  }
+  return null;
+}
+function richParse(src) {
+  /* 思源会围绕行内代码等插入零宽标记（\u200b/\u2060），它们不是正文，先去掉再解析 */
+  const s0 = String(src == null ? "" : src).replace(/\r\n?/g, "\n").replace(/[\u200b\u2060]/g, "");
+  /* 旧数据把 HTML 标签转义成 &lt;tag ...&gt;；只在真实 TextMark span 外部恢复成标签语法，
+     span 内部的 &lt;...&gt; 属于正文文字，保持实体由字面解析处理。 */
+  const s = recoverEscapedTags(s0);
+  const runs = [];
+  let text = "";
+  const st = { b: false, i: false, u: false, s: false, m: false, c: "", bg: "", fs: 0, sub: false, sup: false, code: false, kbd: false, href: "", tag: false };
+  const stack = [];
+  let spanDepth = 0;
+  function baseRun(t) {
+    return { t: t, b: st.b, i: st.i, u: st.u, s: st.s, m: st.m, c: st.c, bg: st.bg, fs: st.fs, sub: st.sub, sup: st.sup, code: st.code, kbd: st.kbd, href: st.href, tag: st.tag, math: false };
+  }
+  function flush() {
+    if (!text) return;
+    runs.push(baseRun(text));
+    text = "";
+  }
+  function push(k, v) { flush(); stack.push([k, st[k]]); st[k] = v; }
+  function pop(k) {
+    flush();
+    for (let z = stack.length - 1; z >= 0; z--) {
+      if (stack[z][0] === k) { st[k] = stack[z][1]; stack.splice(z, 1); return; }
+    }
+    st[k] = (k === "c" || k === "bg" || k === "href") ? "" : (k === "fs" ? 0 : false);
+  }
+  function toggle(k) { if (st[k]) pop(k); else push(k, true); }
+  /* span 会同时设置多个 marks / fs/bg/c 属性，用独立栈保存进入前的完整快照 */
+  const spanStack = [];
+  function spanSnapshot() { return { b: st.b, i: st.i, u: st.u, s: st.s, m: st.m, c: st.c, bg: st.bg, fs: st.fs, sub: st.sub, sup: st.sup, code: st.code, kbd: st.kbd, href: st.href, tag: st.tag }; }
+  function spanRestore(v) { st.b = v.b; st.i = v.i; st.u = v.u; st.s = v.s; st.m = v.m; st.c = v.c; st.bg = v.bg; st.fs = v.fs; st.sub = v.sub; st.sup = v.sup; st.code = v.code; st.kbd = v.kbd; st.href = v.href; st.tag = v.tag; }
+  function applySpan(attrs) {
+    flush();
+    spanStack.push(spanSnapshot());
+    spanDepth++;
+    const a = String(attrs || "");
+    const css = richStyle(a);
+    if (css.fs) st.fs = css.fs;
+    if (css.c) st.c = css.c;
+    if (css.bg) st.bg = css.bg;
+    const dm = /data-type\s*=\s*"([^"]*)"/i.exec(a);
+    if (dm) {
+      const typeMap = { strong: "b", b: "b", em: "i", i: "i", u: "u", s: "s", mark: "m", sub: "sub", sup: "sup", code: "code", kbd: "kbd" };
+      dm[1].split(/\s+/).forEach(function (ty) {
+        const key = typeMap[ty];
+        if (key) st[key] = true;
+        if (ty === "tag") st.tag = true;
+        if (ty === "a") {
+          const hm = /data-href\s*=\s*"([^"]*)"/i.exec(a);
+          st.href = hm ? richDecodeEnt(hm[1].replace(/&quot;/g, '"')) : "";
+        }
+      });
+    }
+  }
+  function closeSpan() {
+    flush();
+    if (spanStack.length) spanRestore(spanStack.pop());
+    if (spanDepth > 0) spanDepth--;
+  }
+  /* 标签/公式/链接等整体型行内元素：连同当前样式一起压成单个 run */
+  function pushSpecial(t, extra) {
+    flush();
+    const r = baseRun(t);
+    Object.keys(extra || {}).forEach(function (k) { r[k] = extra[k]; });
+    runs.push(r);
+    text = "";
+  }
+  let i = 0;
+  while (i < s.length) {
+    const rest = s.slice(i);
+    const ch = s[i];
+    let m;
+    /* 已进入 TextMark span：内部一律当字面文本（与思源 Lute 一致），只识别结束标签与实体 */
+    if (spanDepth > 0) {
+      if ((m = /^<\/span\s*>/i.exec(rest))) { closeSpan(); i += m[0].length; continue; }
+      if ((m = /^<br\s*\/?>/i.exec(rest))) { text += "\n"; i += m[0].length; continue; }
+      if (ch === "&") {
+        m = /^&(?:#x[0-9a-fA-F]+|#\d+|nbsp|lt|gt|amp|quot|apos);/.exec(rest);
+        if (m) { text += richDecodeEnt(m[0]); i += m[0].length; continue; }
+      }
+      text += ch; i += 1; continue;
+    }
+    /* 行内代码里的字符全部按字面保存，不解析内部标记 */
+    if (st.code && ch !== "`") { text += ch; i += 1; continue; }
+    if (ch === "\\" && i + 1 < s.length) { text += s[i + 1]; i += 2; continue; }
+    if ((m = /^<br\s*\/?>/i.exec(rest))) { text += "\n"; i += m[0].length; continue; }
+    if (ch === "&") {
+      m = /^&(?:#x[0-9a-fA-F]+|#\d+|nbsp|lt|gt|amp|quot|apos);/i.exec(rest);
+      if (m) { text += richDecodeEnt(m[0]); i += m[0].length; continue; }
+    }
+    if (ch === "{") {
+      m = /^\{:([^}]*)\}/.exec(rest);
+      if (m) {
+        const css = richStyle(m[1]);
+        flush();
+        if (runs.length) {
+          const last = runs[runs.length - 1];
+          if (css.c) last.c = css.c;
+          if (css.bg) last.bg = css.bg;
+          if (css.fs) last.fs = css.fs;
+        }
+        i += m[0].length; continue;
+      }
+    }
+    /* 思源导出「含不安全字符」的标记文本时会在标记内侧补一个保护空格：
+       ** 文本 **、== 文本 ==、<u> 文本 </u>、*** 文本 *** 等；整段按字面内容收成一个带标记的 run */
+    if (ch === "*" || ch === "~" || ch === "=" || ch === "<") {
+      const padded = richPaddedRun(rest);
+      if (padded) { pushSpecial(richDecodeEnt(padded.text), padded.flags); i += padded.len; continue; }
+    }
+    if (ch === "<") {
+      if ((m = /^<span\b([^>]*)>/i.exec(rest))) {
+        const attrs = m[1];
+        /* 行内公式在思源里是 inline-math 渲染节点，公式正文存 data-content */
+        if (/data-type\s*=\s*"[^"]*\binline-math\b/i.test(attrs)) {
+          const cm = /data-content\s*=\s*"([^"]*)"/i.exec(attrs);
+          pushSpecial(cm ? richDecodeEnt(cm[1].replace(/&quot;/g, '"')) : "", { math: true });
+          i += m[0].length;
+          const cm2 = /^<\/span\s*>/i.exec(s.slice(i));
+          if (cm2) i += cm2[0].length;
+          continue;
+        }
+        applySpan(attrs); i += m[0].length; continue;
+      }
+      if ((m = /^<\/span\s*>/i.exec(rest))) { closeSpan(); i += m[0].length; continue; }
+      /* HTML 行内标签需要存在成对闭合才当作格式，避免普通文字里的 "<" 被吞掉 */
+      if ((m = /^<(strong|b)>/i.exec(rest)) && /<\/(strong|b)>/i.test(rest.slice(m[0].length))) { toggle("b"); i += m[0].length; continue; }
+      if ((m = /^<\/(strong|b)>/i.exec(rest))) { if (st.b) toggle("b"); i += m[0].length; continue; }
+      if ((m = /^<(em|i)>/i.exec(rest)) && /<\/(em|i)>/i.test(rest.slice(m[0].length))) { toggle("i"); i += m[0].length; continue; }
+      if ((m = /^<\/(em|i)>/i.exec(rest))) { if (st.i) toggle("i"); i += m[0].length; continue; }
+      if ((m = /^<u>/i.exec(rest)) && /<\/u>/i.test(rest.slice(3))) { toggle("u"); i += 3; continue; }
+      if ((m = /^<\/u>/i.exec(rest))) { if (st.u) toggle("u"); i += m[0].length; continue; }
+      if ((m = /^<(s|del|strike)>/i.exec(rest)) && /<\/(s|del|strike)>/i.test(rest.slice(m[0].length))) { toggle("s"); i += m[0].length; continue; }
+      if ((m = /^<\/(s|del|strike)>/i.exec(rest))) { if (st.s) toggle("s"); i += m[0].length; continue; }
+      if ((m = /^<mark>/i.exec(rest)) && /<\/mark>/i.test(rest.slice(6))) { toggle("m"); i += 6; continue; }
+      if ((m = /^<\/mark>/i.exec(rest))) { if (st.m) toggle("m"); i += m[0].length; continue; }
+      if ((m = /^<sub>/i.exec(rest)) && /<\/sub>/i.test(rest.slice(5))) { toggle("sub"); i += 5; continue; }
+      if ((m = /^<\/sub>/i.exec(rest))) { if (st.sub) toggle("sub"); i += m[0].length; continue; }
+      if ((m = /^<sup>/i.exec(rest)) && /<\/sup>/i.test(rest.slice(5))) { toggle("sup"); i += 5; continue; }
+      if ((m = /^<\/sup>/i.exec(rest))) { if (st.sup) toggle("sup"); i += m[0].length; continue; }
+      if ((m = /^<kbd>/i.exec(rest)) && /<\/kbd>/i.test(rest.slice(5))) { toggle("kbd"); i += 5; continue; }
+      if ((m = /^<\/kbd>/i.exec(rest))) { if (st.kbd) toggle("kbd"); i += m[0].length; continue; }
+      if ((m = /^<code>/i.exec(rest)) && /<\/code>/i.test(rest.slice(6))) { toggle("code"); i += 6; continue; }
+      if ((m = /^<\/code>/i.exec(rest))) { if (st.code) toggle("code"); i += m[0].length; continue; }
+      if ((m = /^<\/c>/i.exec(rest))) { pop("c"); i += m[0].length; continue; }
+      if ((m = /^<c(\d{1,2})>/i.exec(rest))) { push("c", "var(--b3-font-color" + Number(m[1]) + ")"); i += m[0].length; continue; }
+      if ((m = /^<c:(#[0-9a-f]{3,8})>/i.exec(rest))) { push("c", m[1]); i += m[0].length; continue; }
+    }
+    /* 思源标签 #标签#、行内公式 $...$、链接 [文字](url)：统一成专用 run，渲染/导出/写回都保留原语义 */
+    if (ch === "#" && !st.code) {
+      m = /^#([^#\n]+)#/.exec(rest);
+      if (m && String(m[1]).trim()) { pushSpecial(m[1], { tag: true }); i += m[0].length; continue; }
+    }
+    if (ch === "$" && !st.code) {
+      m = /^\$(?!\d)([^$\n]+?)\$/.exec(rest);
+      if (m) { pushSpecial(m[1], { math: true }); i += m[0].length; continue; }
+    }
+    if (ch === "[" && !st.code) {
+      m = /^\[([^\[\]\n]+)\]\(([^()\s]+)\)/.exec(rest);
+      if (m) { pushSpecial(m[1], { href: m[2] }); i += m[0].length; continue; }
+    }
+    if (rest.slice(0, 2) === "**") {
+      if (st.b) { toggle("b"); i += 2; continue; }
+      if (/^\*\*(?!\s)[\s\S]*?\*\*/.test(rest)) { toggle("b"); i += 2; continue; }
+      text += ch; i += 1; continue;
+    }
+    /* 思源用 ~~~文字~~~ 表示"删除线 + 下标"（Lute 对三波浪有专门处理），单独在 ~~ 之前识别 */
+    if (rest.slice(0, 3) === "~~~" && rest.charAt(3) !== "~") {
+      if (st.s && st.sub) { pop("sub"); pop("s"); i += 3; continue; }
+      if (!st.s && !st.sub && rest.indexOf("~~~", 3) > 3) {
+        push("s", true);
+        push("sub", true);
+        i += 3; continue;
+      }
+    }
+    if (rest.slice(0, 2) === "~~") {
+      if (st.s) { toggle("s"); i += 2; continue; }
+      if (/^~~(?!\s)[\s\S]*?~~/.test(rest)) { toggle("s"); i += 2; continue; }
+      text += ch; i += 1; continue;
+    }
+    if (rest.slice(0, 2) === "==") {
+      if (st.m) { toggle("m"); i += 2; continue; }
+      if (/^==(?!\s)[\s\S]*?==/.test(rest)) { toggle("m"); i += 2; continue; }
+      text += ch; i += 1; continue;
+    }
+    if (ch === "`") {
+      /* 思源导出含反引号的代码时会用双反引号包裹（`` a`b ``），按围栏长度配对；内容整体按字面保存 */
+      let n = 1;
+      while (rest.charAt(n) === "`") n++;
+      const fence = "`".repeat(n);
+      let idx = -1;
+      for (let p = n; p < rest.length;) {
+        const q = rest.indexOf(fence, p);
+        if (q < 0) break;
+        if (rest.charAt(q + n) !== "`") { idx = q; break; }
+        p = q + 1;
+      }
+      if (idx > n) {
+        let inner = rest.slice(n, idx);
+        if (/^ .* $/.test(inner) && /\S/.test(inner)) inner = inner.slice(1, -1);
+        pushSpecial(inner, { code: true });
+        i += idx + n; continue;
+      }
+      text += ch; i += 1; continue;
+    }
+    /* 下标 ~文字~：只在当前未处于下标且后面有配对闭合时进入；已有态时作闭合符 */
+    if (ch === "~") {
+      if (st.sub) { toggle("sub"); i += 1; continue; }
+      if (!st.s && /^~[^\s~][^~\n]*?~/.test(rest)) { toggle("sub"); i += 1; continue; }
+    }
+    if (ch === "^") {
+      if (st.sup) { toggle("sup"); i += 1; continue; }
+      if (/^\^[^\s^][^^\n]*?\^/.test(rest)) { toggle("sup"); i += 1; continue; }
+    }
+    if (ch === "*" || ch === "_") {
+      if (st.i) { toggle("i"); i += 1; continue; }
+      if (/^\*(?!\s|\*)[^*\n]*?\*/.test(rest) || (ch === "_" && /^_(?!\s)[^_\n]*?_/.test(rest))) { toggle("i"); i += 1; continue; }
+    }
+    text += ch; i += 1;
+  }
+  flush();
+  return runs;
+}
+function richPlain(s) {
+  return richParse(s).map(function (r) { return r.t; }).join("");
+}
+function richSplitLines(runs) {
+  const lines = [[]];
+  runs.forEach(function (r) {
+    const segs = String(r.t).split("\n");
+    segs.forEach(function (seg, k) {
+      if (k > 0) lines.push([]);
+      if (seg) {
+        const copy = {}; Object.keys(r).forEach(function (key) { copy[key] = r[key]; });
+        copy.t = seg; lines[lines.length - 1].push(copy);
+      }
+    });
+  });
+  return lines;
+}
+/* 规范化成自己的标记串：既做比较，也存进 cell（写回时再转 kramdown） */
+function richNormalize(s) {
+  return richToMarkupRuns(richParse(s));
+}
+/* Lute/思源会把加粗/斜体/删除线/上下标边界上的空白移到标记外面；序列化前先同样拆开，
+   这样插件属性与文档回读保持完全一致（下划线/高亮/代码/键盘/链接/标签不裁空白）。 */
+function richPlainPiece(t) {
+  return { t: t, b: false, i: false, u: false, s: false, m: false, c: "", bg: "", fs: 0, sub: false, sup: false, code: false, kbd: false, href: "", tag: false, math: false };
+}
+function richRunPieces(r) {
+  if (r.math) return [r];
+  if (!(r.b || r.i || r.s || r.sub || r.sup)) return [r];
+  const m = /^([ \t]*)([\s\S]*?)([ \t]*)$/.exec(String(r.t == null ? "" : r.t));
+  if (!m) return [r];
+  if (!m[2]) return [richPlainPiece(r.t)];
+  const out = [];
+  if (m[1]) out.push(richPlainPiece(m[1]));
+  out.push(Object.assign({}, r, { t: m[2] }));
+  if (m[3]) out.push(richPlainPiece(m[3]));
+  return out;
+}
+function richRunsToMarkup(runs) {
+  let out = "";
+  runs.forEach(function (r) {
+    richRunPieces(r).forEach(function (p) { out += richRunMarkup(p); });
+  });
+  return out;
+}
+/* 单个 run -> 思源原生 TextMark span：写回文档与内部规范化共用同一套编码。
+   思源 3.x 的行内格式（粗体/斜体/下划线/删除线/高亮/上下标/代码/键盘）在 DOM 里就是
+   <span data-type="strong em u s mark sub sup code kbd" style="...">，正文按 HTML 数字实体保存。
+   直接写这种 TextMark 形态，任意组合都能在文档里完整渲染，不再受 Markdown 嵌套/IAL 位置限制。 */
+function richRunMarkup(r) {
+  if (r.math) {
+    return '<span data-type="inline-math" data-subtype="math" data-content="' + encodeRichAttr(r.t) + '"></span>';
+  }
+  const types = [];
+  if (r.tag) types.push("tag");
+  if (r.href) types.push("a");
+  if (r.b) types.push("strong");
+  if (r.i) types.push("em");
+  if (r.u) types.push("u");
+  if (r.s) types.push("s");
+  if (r.m) types.push("mark");
+  if (r.sub) types.push("sub");
+  if (r.sup) types.push("sup");
+  if (r.code) types.push("code");
+  if (r.kbd) types.push("kbd");
+  const style = [];
+  if (r.fs) style.push("font-size: " + r.fs + "px");
+  if (r.c) style.push("color: " + r.c);
+  if (r.bg) style.push("background-color: " + r.bg);
+  if (!types.length && !style.length) return escapeInline(r.t);
+  if (r.tag && types.length === 1 && !style.length) {
+    return '<span data-type="tag">' + encodeRichText(r.t) + "</span>";
+  }
+  /* 纯文本也包进 data-type="text" 的 TextMark span：思源回读 kramdown 时不会转义普通文本里的
+     Markdown 字符，只有包在 span 里才能原样保留 * _ ~ ^ = ` # $ 等字面量。 */
+  let attrs = 'data-type="' + (types.length ? types.join(" ") : "text") + '"';
+  if (r.href) attrs += ' data-href="' + encodeRichAttr(r.href) + '"';
+  if (style.length) attrs += ' style="' + style.join("; ") + ';"';
+  return "<span " + attrs + ">" + encodeRichText(r.t) + "</span>";
+}
+/* 写回思源正文：每个 run 输出原生 TextMark span / 纯文本数字实体，文档端渲染与插件端解析一致 */
+function richToKramdown(s) {
+  return richRunsToMarkup(richParse(s));
+}
+/* 插件界面 HTML：文本转义、样式走白名单。
+   forEdit=true 时用于可编辑区（contenteditable）：链接渲染成 span（点按只定位光标、不会跳转），
+   其余与显示态完全一致，保证「点开编辑看到的就是排版后的样子」。 */
+function richToHtml(s, forEdit) {
+  let out = "";
+  richParse(s).forEach(function (r) {
+    const style = [];
+    if (r.b) style.push("font-weight:700");
+    if (r.i) style.push("font-style:italic");
+    const dec = [];
+    if (r.u) dec.push("underline");
+    if (r.s) dec.push("line-through");
+    if (dec.length) style.push("text-decoration:" + dec.join(" "));
+    if (r.bg) {
+      const bg = richCssBg(r.bg);
+      if (bg) style.push("background-color:" + bg);
+    } else if (r.m) {
+      style.push("background-color:rgba(255,235,59,.5)");
+    }
+    const c = richCssColor(r.c);
+    if (c) style.push("color:" + c);
+    if (r.fs) style.push("font-size:" + r.fs + "px");
+    let txt = r.t.split("\n").map(esc).join("<br>");
+    /* 标签 #文字#（思源样式）、链接、公式都按语义输出；危险协议不生成可点链接 */
+    if (r.tag) txt = "#" + txt + "#";
+    if (r.href) {
+      const url = String(r.href || "");
+      if (/^(https?:\/\/|mailto:|#|\/)/i.test(url)) {
+        txt = forEdit
+          ? '<span class="ng-link" data-ng-href="' + esc(url) + '">' + txt + "</span>"
+          : '<a class="ng-link" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + txt + "</a>";
+      }
+    }
+    /* 用语义标签渲染上下标/代码/键盘，交给 CSS 统一控制显示 */
+    if (r.sub) txt = "<sub>" + txt + "</sub>";
+    if (r.sup) txt = "<sup>" + txt + "</sup>";
+    if (r.code) txt = "<code>" + txt + "</code>";
+    if (r.kbd) txt = "<kbd>" + txt + "</kbd>";
+    if (r.math) txt = '<span class="ng-math">' + txt + "</span>";
+    if (r.tag) txt = '<span class="ng-tag">' + txt + "</span>";
+    /* 高亮(mark)与背景色同时存在时外观只显示背景色；编辑态额外挂标记，失焦还原时不会丢掉高亮 */
+    const markAttr = (forEdit && r.m && r.bg) ? ' data-ng-mark="1"' : "";
+    out += style.length ? '<span style="' + style.join(";") + '"' + markAttr + '>' + txt + "</span>" : txt;
+  });
+  return out;
+}
+/* ---- 插件内编辑态：contenteditable DOM -> 富文本标记串 ----
+   编辑框由 richToHtml(s, true) 渲染，看到的就是排版后的文字（不再把标记串当文本显示）。
+   浏览器在输入/换行时会复制、拆分这些 span，所以这里按实际的标签名 + inline style 归并，
+   不依赖固定结构；块级元素（div/p）与 <br> 折算成换行，标签/公式按语义还原。 */
+function richEditColorToken(v, allowBg) {
+  const s = String(v == null ? "" : v).trim();
+  if (/^#[0-9a-f]{3,8}$/i.test(s)) return s;
+  let m = /^var\(--b3-font-(color|background)(\d+)\)$/i.exec(s);
+  if (m) {
+    if (m[1].toLowerCase() === "color") return "var(--b3-font-color" + m[2] + ")";
+    return allowBg ? "var(--b3-font-background" + m[2] + ")" : "";
+  }
+  /* 浏览器会把 #ff0000 之类的 inline style 写成 rgb(...)，换回 #rrggbb 再存 */
+  m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(s);
+  if (m) {
+    return "#" + [m[1], m[2], m[3]].map(function (n) {
+      const h = Number(n).toString(16);
+      return h.length < 2 ? "0" + h : h;
+    }).join("");
+  }
+  return "";
+}
+function richEditApplyStyle(st, css) {
+  String(css || "").split(";").forEach(function (item) {
+    const cut = item.indexOf(":");
+    if (cut < 0) return;
+    const k = item.slice(0, cut).trim().toLowerCase();
+    const v = item.slice(cut + 1).trim();
+    if (!v) return;
+    if (k === "font-weight") {
+      if (/^(bold|bolder)$/i.test(v) || Number(v) >= 600) st.b = true;
+      else if (/^(normal|lighter)$/i.test(v) || (isFinite(Number(v)) && Number(v) < 600)) st.b = false;
+    } else if (k === "font-style") {
+      if (/italic|oblique/i.test(v)) st.i = true;
+      else if (/^normal$/i.test(v)) st.i = false;
+    } else if (k === "text-decoration" || k === "text-decoration-line") {
+      if (/underline/i.test(v)) st.u = true;
+      if (/line-through/i.test(v)) st.s = true;
+    } else if (k === "font-size") {
+      const fm = /^(\d+(?:\.\d+)?)px$/i.exec(v);
+      if (fm) st.fs = Math.round(Number(fm[1]));
+    } else if (k === "color") {
+      const c = richEditColorToken(v, false);
+      if (c) st.c = c;
+    } else if (k === "background-color") {
+      /* 高亮（mark）显示成半透明黄底，与真实背景色区分 */
+      if (/^rgba\(\s*255\s*,\s*235\s*,\s*59\s*,\s*0?\.5\s*\)$/i.test(v)) st.m = true;
+      else {
+        const bg = richEditColorToken(v, true);
+        if (bg) st.bg = bg;
+      }
+    }
+  });
+}
+function richEditState() {
+  return { b: false, i: false, u: false, s: false, m: false, c: "", bg: "", fs: 0, sub: false, sup: false, code: false, kbd: false, href: "", tag: false, math: false };
+}
+function richEditSame(a, b) {
+  return !!(a && b) && a.b === b.b && a.i === b.i && a.u === b.u && a.s === b.s && a.m === b.m &&
+    a.c === b.c && a.bg === b.bg && a.fs === b.fs && a.sub === b.sub && a.sup === b.sup &&
+    a.code === b.code && a.kbd === b.kbd && a.href === b.href && a.tag === b.tag && a.math === b.math;
+}
+function richDomRuns(root) {
+  const runs = [];
+  function emit(t, st) {
+    if (!t) return;
+    const r = Object.assign({}, st);
+    r.t = t;
+    const prev = runs.length ? runs[runs.length - 1] : null;
+    if (prev && richEditSame(prev, r) && !r.math && !prev.math) { prev.t += t; return; }
+    runs.push(r);
+  }
+  function walkChildren(el, st) {
+    const kids = el.childNodes || [];
+    for (let i = 0; i < kids.length; i++) {
+      const c = kids[i];
+      if (c && c.nodeType === 1 && String(c.tagName || "").toLowerCase() === "br") {
+        /* contenteditable 末尾的 <br> 是空行占位，不代表真的多一个换行 */
+        if (i === kids.length - 1) continue;
+        emit("\n", st);
+        continue;
+      }
+      walk(c, st);
+    }
+  }
+  function walk(node, st) {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      const t = String(node.nodeValue == null ? "" : node.nodeValue).replace(/[\u200b\u2060]/g, "").replace(/\u00a0/g, " ");
+      emit(t, st);
+      return;
+    }
+    if (node.nodeType !== 1) return;
+    const tag = String(node.tagName || "").toLowerCase();
+    const ns = Object.assign({}, st);
+    const cls = " " + String(node.className || "").replace(/\s+/g, " ") + " ";
+    const attr = function (name) { return node.getAttribute ? (node.getAttribute(name) || "") : ""; };
+    if (/\bng-tag\b/.test(cls)) {
+      /* 标签在界面里显示成 #文字#：照常走子节点（样式/链接不丢），再把首尾两个 # 去掉 */
+      ns.tag = true;
+      ns.href = "";
+      richEditApplyStyle(ns, attr("style"));
+      const start = runs.length;
+      walkChildren(node, ns);
+      let first = -1, last = -1;
+      for (let i = start; i < runs.length; i++) if (runs[i].t) { if (first < 0) first = i; last = i; }
+      if (first >= 0 && runs[first].t.charAt(0) === "#") runs[first].t = runs[first].t.slice(1);
+      if (last >= 0 && runs[last].t && runs[last].t.charAt(runs[last].t.length - 1) === "#") {
+        runs[last].t = runs[last].t.slice(0, -1);
+      }
+      return;
+    }
+    if (/\bng-math\b/.test(cls)) {
+      ns.math = true;
+      emit(String(node.textContent == null ? "" : node.textContent), ns);
+      return;
+    }
+    if (tag === "strong" || tag === "b") ns.b = true;
+    else if (tag === "em" || tag === "i") ns.i = true;
+    else if (tag === "u") ns.u = true;
+    else if (tag === "s" || tag === "strike" || tag === "del") ns.s = true;
+    else if (tag === "mark") ns.m = true;
+    else if (tag === "sub") ns.sub = true;
+    else if (tag === "sup") ns.sup = true;
+    else if (tag === "code") ns.code = true;
+    else if (tag === "kbd") ns.kbd = true;
+    if (/\bng-link\b/.test(cls) || tag === "a") {
+      const url = attr("data-ng-href") || attr("href");
+      ns.href = (url && /^(https?:\/\/|mailto:|#|\/)/i.test(url)) ? url : "";
+    }
+    richEditApplyStyle(ns, attr("style"));
+    if (attr("data-ng-mark") === "1") ns.m = true;
+    const block = tag === "div" || tag === "p" || tag === "li";
+    if (block) {
+      const last = runs.length ? runs[runs.length - 1].t : "";
+      if (runs.length && !/\n$/.test(last)) emit("\n", st);
+    }
+    walkChildren(node, ns);
+  }
+  walkChildren(root, richEditState());
+  /* 去掉首尾 # 后可能留下空 run 或相邻同签名 run，收拢一遍 */
+  const out = [];
+  runs.forEach(function (r) {
+    if (!r || !r.t) return;
+    const prev = out.length ? out[out.length - 1] : null;
+    if (prev && richEditSame(prev, r) && !r.math && !prev.math) { prev.t += r.t; return; }
+    out.push(r);
+  });
+  return out;
+}
+/* 去掉首尾空白（含换行），按 run 处理而不是裁剪标记串，避免切坏转义/标签 */
+function richTrimRuns(runs) {
+  const out = [];
+  runs.forEach(function (r) { out.push(Object.assign({}, r, { t: String(r.t == null ? "" : r.t) })); });
+  while (out.length && !out[0].t.replace(/^[ \t\r\n]+/, "")) out.shift();
+  if (out.length) out[0].t = out[0].t.replace(/^[ \t\r\n]+/, "");
+  while (out.length && !out[out.length - 1].t.replace(/[ \t\r\n]+$/, "")) out.pop();
+  if (out.length) out[out.length - 1].t = out[out.length - 1].t.replace(/[ \t\r\n]+$/, "");
+  return out;
+}
+/* 编辑框 DOM -> 规范化富文本标记串（与 cell 内保存格式一致） */
+function richFromDom(root, trim) {
+  const runs = richDomRuns(root);
+  return richRunsToMarkup(trim ? richTrimRuns(runs) : runs);
+}
+
+/* 导出/界面显示用的文字形态：标签带 #，其它原样 */
+function richDisplayText(r) {
+  return r.tag ? "#" + r.t + "#" : r.t;
+}
+function richFont(r, px, baseBold) {
+  const weight = r.b || baseBold ? "700" : "400";
+  let size = r.fs ? r.fs : px;
+  if (r.sub || r.sup) size = Math.max(9, Math.round(size * 0.7));
+  const family = r.code || r.kbd ? 'Consolas, "Courier New", monospace' : (r.math ? 'Cambria Math, "Times New Roman", serif' : RICH_FONT);
+  return (r.i || r.math ? "italic " : "") + weight + " " + Math.round(size) + "px " + family;
+}
+/* 导出用：把富文本按样式切成 run 并折行；每行是 [{t,b,i,u,s,m,c,bg,...}] */
+function richWrap(ctx, s, maxWidth, maxLines, px, baseBold) {
+  const lines = [[]];
+  richSplitLines(richParse(s)).forEach(function (lineRuns, li) {
+    if (li > 0) lines.push([]);
+    lineRuns.forEach(function (r) {
+      const dt = richDisplayText(r);
+      const base = Object.assign({}, r, { t: "", tag: false });
+      ctx.font = richFont(r, px, baseBold);
+      const segs = Array.from(dt);
+      let buf = "";
+      segs.forEach(function (ch) {
+        const test = buf + ch;
+        if (buf && ctx.measureText(test).width > maxWidth) {
+          lines[lines.length - 1].push(Object.assign({}, base, { t: buf }));
+          lines.push([]);
+          buf = ch;
+        } else buf = test;
+      });
+      if (buf) lines[lines.length - 1].push(Object.assign({}, base, { t: buf }));
+    });
+  });
+  if (maxLines && lines.length > maxLines) {
+    const keep = lines.slice(0, maxLines);
+    const last = keep[keep.length - 1];
+    if (last.length) {
+      let seg = last[last.length - 1];
+      ctx.font = richFont(seg, px, baseBold);
+      while (seg.t.length && ctx.measureText(seg.t + "…").width > maxWidth) seg.t = seg.t.slice(0, -1);
+      seg.t += "…";
+      last.length && (last[last.length - 1] = seg);
+    }
+    keep.length = maxLines;
+    return keep;
+  }
+  return lines;
+}
+/* 逐段绘制：每段自己的字体/颜色，高亮底色、下划线、删除线单独画 */
+function richDrawLines(ctx, lines, x, y, lineH, px, ink, baseBold) {
+  lines.forEach(function (line, li) {
+    let cx = x;
+    const ly = y + li * lineH;
+    line.forEach(function (r) {
+      const col = richCanvasColor(r.c, r.tag ? "#d23b2e" : (r.href ? "#1f6fb5" : ink));
+      const txt = r.tag ? "#" + r.t + "#" : r.t;
+      ctx.font = richFont(r, px, baseBold);
+      const w = ctx.measureText(txt).width;
+      /* 上下标基线偏移；行内代码/键盘/高亮画浅底 */
+      const dy = r.sub ? Math.round(px * 0.32) : (r.sup ? -Math.round(px * 0.28) : 0);
+      if (r.m || r.bg || r.code || r.kbd) {
+        ctx.fillStyle = r.bg ? richCanvasBg(r.bg, r.code || r.kbd ? "#f2f3f5" : "#fff59d")
+          : (r.code || r.kbd ? "#f2f3f5" : "#fff59d");
+        ctx.fillRect(cx, ly + Math.round(px * 0.1), w, Math.round(px * 1.15));
+      }
+      ctx.fillStyle = col;
+      ctx.fillText(txt, cx, ly + dy);
+      if (r.u || r.s || r.href) {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = Math.max(1, Math.round(px / 18));
+        ctx.beginPath();
+        if (r.href && !r.u && !r.s) {
+          ctx.moveTo(cx, ly + Math.round(px * 1.02));
+          ctx.lineTo(cx + w, ly + Math.round(px * 1.02));
+        } else {
+          ctx.moveTo(cx, ly + (r.s ? Math.round(px * 0.62) : Math.round(px * 1.12)));
+          ctx.lineTo(cx + w, ly + (r.s ? Math.round(px * 0.62) : Math.round(px * 1.12)));
+        }
+        ctx.stroke();
+      }
+      cx += w;
+    });
+  });
+}
+
+/* 解析旧版单段落卡片：第一行是 **标题**（或 <strong>），<br> 之后是正文 */
+function parseCardBlock(text) {
+  let s = String(text || "").replace(/\{:[^}]*\}\s*$/, "").trim();
+  s = s.replace(/<br\s*\/?>/gi, "\n");
+  const cut = s.indexOf("\n");
+  let head = cut >= 0 ? s.slice(0, cut) : s;
+  let body = cut >= 0 ? s.slice(cut + 1) : "";
+  head = plainText(head).replace(/<strong>/gi, "").replace(/<\/strong>/gi, "").replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
+  body = plainText(body);
+  return { title: head, content: body, color: "" };
+}
+
+function cellsEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i] || {}, y = b[i] || {};
+    if (String(x.title || "") !== String(y.title || "")) return false;
+    if (String(x.content || "") !== String(y.content || "")) return false;
+  }
+  return true;
+}
+
+function emptyCells() {
+  const cells = [];
+  for (let i = 0; i < 9; i++) cells.push({ title: "", content: "", color: "" });
+  return cells;
+}
+
+/* 思源 kramdown 可能把加粗输出成 <strong>…</strong>，也可能保留 **…**；统一成 ** 形式便于比较 */
+function strongToMd(s) {
+  return String(s == null ? "" : s).replace(/<strong>([\s\S]*?)<\/strong>/gi, "**$1**");
+}
+
+/* 标题始终保持加粗（历史约定：卡片标题是粗体）；其它样式（颜色/下划线等）一并保留 */
+function ensureBold(s) {
+  const runs = richParse(s);
+  if (!runs.length) return "";
+  runs.forEach(function (r) { r.b = true; });
+  return richToMarkupRuns(runs);
+}
+/* 把 runs 直接序列化成规范化标记串（richNormalize 的内部实现复用） */
+function richToMarkupRuns(runs) {
+  return richRunsToMarkup(runs);
+}
+
+/* 卡片容器内第 1 段 = 标题：保留富文本标记（加粗/颜色/下划线等），规范化成统一写法 */
+function cleanTitleText(s) {
+  let t = strongToMd(String(s == null ? "" : s).trim());
+  return ensureBold(t).trim();
+}
+
+/* 卡片容器内其余段落 = 正文；保留富文本标记，多段之间用换行连接 */
+function cleanBodyText(s) {
+  return richNormalize(strongToMd(String(s == null ? "" : s))).trim();
+}
+
+function cellFromParas(paras) {
+  if (!paras.length) return { title: "", content: "", color: "" };
+  const title = cleanTitleText(paras[0].text);
+  const parts = [];
+  for (let i = 1; i < paras.length; i++) parts.push(cleanBodyText(paras[i].text));
+  let content = parts.join("\n");
+  content = content.replace(/^\n+|\n+$/g, "");
+  return { title: title, content: content, color: "" };
+}
+
+/* 比较用的规范化：保留颜色/下划线等富文本样式（样式变化也要同步），
+   但忽略标题的结构性加粗（所有标题都加粗，旧数据属性里存的是不带 ** 的纯文本，
+   不能因为解析出的标题多了 ** 就误判成"用户改过"）。 */
+function normTitle(s) {
+  const runs = richParse(String(s == null ? "" : s));
+  runs.forEach(function (r) { r.b = false; });
+  return richToMarkupRuns(runs).replace(/\s+/g, " ").trim();
+}
+
+function normContent(s) {
+  return richNormalize(String(s == null ? "" : s))
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/^\n+|\n+$/g, "")
+    .trim();
+}
+
+function cellTextEqual(a, b) {
+  const x = a || {}, y = b || {};
+  return normTitle(x.title) === normTitle(y.title) && normContent(x.content) === normContent(y.content);
+}
+
+function cellsEqualNorm(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (!cellTextEqual(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+function countNonEmptyCells(cells) {
+  let n = 0;
+  for (let i = 0; i < 9; i++) {
+    const c = (Array.isArray(cells) && cells[i]) || {};
+    if (String(c.title || "").trim() || String(c.content || "").trim()) n++;
+  }
+  return n;
+}
+
+/* 把 kramdown 解析为块树：超级块（{{{row / {{{col ... }}}）可嵌套；IAL（{: ...}）
+   挂到它紧跟在的段落，或刚闭合的超级块上（闭合行之后的 IAL 属于该超级块）。 */
+function parseKramdownTree(kramdown) {
+  const lines = String(kramdown || "").split(/\r?\n/);
+  const root = { type: "root", children: [], ial: "", text: "" };
+  const stack = [root];
+  const notes = [];
+  let imageLine = "";
+  let lastBlock = null;
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t) { lastBlock = null; continue; }
+    if (/^\s*!\[[^\]]*\]\(assets\//.test(t)) { if (!imageLine) imageLine = t; lastBlock = null; continue; }
+    if (/^>/.test(t)) { notes.push(t); lastBlock = null; continue; }
+    if (/^\{\{\{/.test(t)) {
+      const node = { type: "sb", children: [], ial: "", text: "" };
+      stack[stack.length - 1].children.push(node);
+      stack.push(node);
+      lastBlock = null;
+      continue;
+    }
+    if (/^\}\}\}/.test(t)) {
+      lastBlock = stack.length > 1 ? stack.pop() : null;
+      continue;
+    }
+    if (/^\{:/.test(t)) {
+      if (lastBlock) lastBlock.ial += " " + t;
+      continue;
+    }
+    const p = { type: "p", text: t, ial: "", children: [] };
+    stack[stack.length - 1].children.push(p);
+    lastBlock = p;
+  }
+  return { root: root, notes: notes, imageLine: imageLine };
+}
+
+/* 解析整篇文档正文（kramdown）：
+   - v4（当前版本）：每格是一个带 custom-ng-i="N" 的超级块容器，容器内第 1 段是标题、其余段是正文；
+   - v3（0.2.5 测试版）：每格一个带 custom-ng-i="N" 的段落（**标题**<br>正文）；
+   - v2 及更早：每格一个无编号段落，按出现顺序对应；散落段落并回上一格正文；
+   - 更早：3×3 表格。
+   返回的 format / trusted 用来限定"只有可信的新格式正文才允许回写属性"。 */
+function parseDocKramdown(kramdown) {
+  const tree = parseKramdownTree(kramdown);
+  const notes = tree.notes;
+  const imageLine = tree.imageLine;
+
+  /* 1) v4：带编号的卡片超级块容器 */
+  const cardNodes = [];
+  (function walk(node) {
+    const ch = node.children || [];
+    for (let i = 0; i < ch.length; i++) {
+      if (ch[i].type === "sb" && /custom-ng-i="(\d)"/.test(ch[i].ial)) cardNodes.push(ch[i]);
+      if (ch[i].type === "sb") walk(ch[i]);
+    }
+  })(tree.root);
+
+  if (cardNodes.length) {
+    const cells = emptyCells();
+    const titlesBold = [];
+    let cardCount = 0;
+    for (let i = 0; i < cardNodes.length; i++) {
+      const m = /custom-ng-i="(\d)"/.exec(cardNodes[i].ial);
+      const idx = Number(m[1]);
+      if (idx < 0 || idx > 8) continue;
+      /* 用户在思源里直接编辑标题时，思源有时会把标题段落包进一层嵌套的
+         {{{row}}}/{{{col}}} 超级块里；只取直接子段落会漏掉文字，造成"属性有字、
+         正文解析为空"的假象，进而触发数据保护把整次同步拦下（表现为只同步一部分）。
+         这里递归收集卡片容器里的所有段落（遇到别的卡片容器则不深入），保持文档顺序。 */
+      const paras = [];
+      (function collect(node) {
+        const ch = node.children || [];
+        for (let j = 0; j < ch.length; j++) {
+          const c = ch[j];
+          if (c.type === "p") paras.push(c);
+          else if (c.type === "sb" && !/custom-ng-i="\d"/.test(c.ial)) collect(c);
+        }
+      })(cardNodes[i]);
+      cells[idx] = cellFromParas(paras);
+      /* 标题段落是否带加粗标记（**…** 或 <strong>…</strong>）：
+         用户直接在文档里输入的纯文本标题没有加粗，供同步后决定要不要重建正文补上。 */
+      const firstText = paras.length ? String(paras[0].text || "").trim() : "";
+      titlesBold[idx] = /^\*\*[\s\S]*\*\*$|^<strong>[\s\S]*<\/strong>$/i.test(firstText);
+      cardCount++;
+    }
+    return { cells: cells, note: notes[0] || "", imageLine: imageLine, cardCount: cardCount, format: "v4", trusted: true, titlesBold: titlesBold };
+  }
+
+  /* 2) v3：带编号的段落 */
+  const paras = [];
+  (function walk(node) {
+    const ch = node.children || [];
+    for (let i = 0; i < ch.length; i++) {
+      if (ch[i].type === "p") paras.push(ch[i]);
+      if (ch[i].type === "sb") walk(ch[i]);
+    }
+  })(tree.root);
+
+  const marked = paras.filter(function (p) { return /custom-ng-i="(\d)"/.test(p.ial); });
+  if (marked.length) {
+    const cells = emptyCells();
+    let cardCount = 0;
+    for (let i = 0; i < marked.length; i++) {
+      const m = /custom-ng-i="(\d)"/.exec(marked[i].ial);
+      const idx = Number(m[1]);
+      if (idx < 0 || idx > 8) continue;
+      cells[idx] = parseCardBlock(marked[i].text);
+      cardCount++;
+    }
+    return { cells: cells, note: notes[0] || "", imageLine: imageLine, cardCount: cardCount, format: "v3", trusted: true };
+  }
+
+  /* 3) v2 及更早：无编号段落，按出现顺序对应第 1~9 格；回车散段落并回上一格正文 */
+  const legacyHead = function (s) {
+    return /^\s*\*\*(?:[^*]|\*(?!\*))*\*\*\s*<br\s*\/?>/i.test(s) ||
+      /^\s*<strong>[\s\S]*?<\/strong>\s*<br\s*\/?>/i.test(s);
+  };
+  const cells = emptyCells();
+  let legacyNext = 0, lastCell = -1;
+  for (let i = 0; i < paras.length; i++) {
+    const b = paras[i];
+    if (legacyHead(b.text) && legacyNext < 9) {
+      cells[legacyNext] = parseCardBlock(b.text);
+      lastCell = legacyNext;
+      legacyNext++;
+    } else if (legacyNext > 0) {
+      const extra = plainText(b.text);
+      if (extra && lastCell >= 0) {
+        const cur = cells[lastCell].content;
+        cells[lastCell].content = cur ? (cur + "\n" + extra) : extra;
+      }
+    }
+  }
+  if (legacyNext > 0) {
+    return { cells: cells, note: notes[0] || "", imageLine: imageLine, cardCount: legacyNext, format: "legacy", trusted: false };
+  }
+
+  /* 4) 旧版 3×3 表格兜底 */
+  const legacy = parseMarkdown(kramdown);
+  return { cells: legacy.cells, note: legacy.note, imageLine: legacy.imageLine, cardCount: 0, format: "table", trusted: false };
 }
 
 function wrapText(ctx, text, maxWidth, maxLines) {
@@ -425,6 +1506,129 @@ class NineGridPlugin extends Plugin {
     }
 
     /* 只保留顶栏一个入口：右侧 Dock 已移除，避免重复图标造成困惑 */
+
+    /* 思源文档里直接改字后，插件页签并不会重新渲染，光靠"打开/切换"拿不到新内容。
+       这里加一层轻量同步：插件界面可见时每 2 秒检查一次，窗口获得焦点 / 页面恢复可见时立即检查；
+       只有正文被改写（与属性不一致）才采纳并刷新卡片，平时只是两次只读请求。 */
+    this._syncingBoard = false;
+    this._lastSyncAt = {};
+    this._onSyncFocus = function () {
+      try { if (plugin.isGridVisible()) plugin.syncCurrentBoardFromDoc(true); } catch (e) {}
+    };
+    this._onSyncVisible = function () {
+      try { if (typeof document === "undefined" || !document.hidden) {
+        if (plugin.isGridVisible()) plugin.syncCurrentBoardFromDoc(true);
+      } } catch (e) {}
+    };
+    try {
+      this._syncTimer = setInterval(function () {
+        try { if (plugin.isGridVisible()) plugin.syncCurrentBoardFromDoc(); } catch (e) {}
+      }, 2000);
+      if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("focus", this._onSyncFocus);
+      if (typeof document !== "undefined" && document.addEventListener) document.addEventListener("visibilitychange", this._onSyncVisible);
+    } catch (e) { console.warn("[nine-grid] sync hooks failed", e); }
+  }
+
+  /* 是否存在九宫格界面（桌面页签或手机面板）。
+     注意：这里不能再按 getBoundingClientRect 判断"页签是否在屏幕上可见"。
+     思源自定义页签切到后台时根节点尺寸为 0，若据此跳过轮询，就会出现：
+     用户在文档页签里直接改卡片文字 → 插件页签在后台 → 轮询被跳过 →
+     切回插件页签又未必重新 render → 永远看不到改动（属性其实已被采纳更新）。
+     轮询本身只是两次只读请求 + 采纳后重绘，不会打断思源文档编辑；只有真正在
+     插件卡片里编辑（见 syncCurrentBoardFromDoc 的焦点判断）才需要跳过。 */
+  isGridVisible() {
+    try {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return false;
+      const roots = [];
+      if (this.views && this.views.forEach) this.views.forEach(function (r) { roots.push(r); });
+      if (this._panelOpen && this._panelRoot) roots.push(this._panelRoot);
+      for (let i = 0; i < roots.length; i++) {
+        const r = roots[i];
+        if (!r || !r.isConnected || !r.querySelector || !r.querySelector(".ng-grid")) continue;
+        const panel = r.closest ? r.closest(".ng-panel") : null;
+        if (panel && !panel.classList.contains("is-open")) continue;
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  /* 是否真的在某个卡片输入框里编辑：只有输入框持有焦点才算。
+     只看 .is-editing 类名会被"残留编辑态"误判（例如切到文档页签时 focusout
+     没跑完），导致后台同步被永久挡住。 */
+  isCardEditing() {
+    try {
+      const ae = (typeof document !== "undefined") ? document.activeElement : null;
+      const roots = [];
+      if (this.views && this.views.forEach) this.views.forEach(function (r) { roots.push(r); });
+      if (this._panelRoot) roots.push(this._panelRoot);
+      for (let i = 0; i < roots.length; i++) {
+        const r = roots[i];
+        if (!r || !r.querySelector) continue;
+        const card = r.querySelector(".ng-card.is-editing");
+        if (card && ae && card.contains && card.contains(ae)) return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  cellsKey(cells) {
+    return JSON.stringify((Array.isArray(cells) ? cells : []).map(function (c) {
+      return [String(c && c.title || ""), String(c && c.content || "")];
+    }));
+  }
+
+  /* 卡片区重绘（同步到文档里的直接修改后调用）：只重画卡片，不重建工具栏/左栏 */
+  repaintBoards() {
+    const plugin = this;
+    const cur = this.currentBoard();
+    if (!cur) return;
+    const board = this._boardCache && this._boardCache[cur.id];
+    if (!board) return;
+    const paint = function (root) {
+      try {
+        if (!root || !root.isConnected || !root.querySelector) return;
+        if (!root.querySelector(".ng-grid")) return;
+        /* 只在真正编辑这张卡片的输入框时才跳过重绘，避免残留 is-editing 让整块界面不再更新 */
+        const ae = (typeof document !== "undefined") ? document.activeElement : null;
+        const editingCard = root.querySelector(".ng-card.is-editing");
+        if (editingCard && ae && editingCard.contains && editingCard.contains(ae)) return;
+        plugin.paintCards(root, board);
+      } catch (e) {}
+    };
+    if (this.views && this.views.forEach) this.views.forEach(paint);
+    if (this._panelRoot) paint(this._panelRoot);
+  }
+
+  /* 检查当前九宫格的正文是否被人在思源文档里直接改过；有变化就采纳并重画卡片。
+     force=true 用于用户刚回到插件/切换回来时，绕过 1 秒节流。 */
+  syncCurrentBoardFromDoc(force) {
+    const plugin = this;
+    if (this._syncingBoard) return Promise.resolve(false);
+    const cur = this.currentBoard();
+    if (!cur) return Promise.resolve(false);
+    const now = Date.now();
+    if (!this._lastSyncAt) this._lastSyncAt = {};
+    if (!force && now - (this._lastSyncAt[cur.id] || 0) < 1000) return Promise.resolve(false);
+    if (this.isCardEditing()) return Promise.resolve(false);
+    this._syncingBoard = true;
+    this._lastSyncAt[cur.id] = now;
+    const prev = this._boardCache && this._boardCache[cur.id];
+    const prevKey = prev ? this.cellsKey(prev.cells) : "";
+    return this.readBoard(cur).then(function (board) {
+      const changed = plugin.cellsKey(board.cells) !== prevKey;
+      if (changed) plugin.repaintBoards();
+      return changed;
+    }).catch(function (e) {
+      console.warn("[nine-grid] sync board failed", e);
+      return false;
+    }).then(function (r) {
+      plugin._syncingBoard = false;
+      return r;
+    }, function () {
+      plugin._syncingBoard = false;
+      return false;
+    });
   }
 
   onLayoutReady() {
@@ -486,6 +1690,15 @@ class NineGridPlugin extends Plugin {
   }
 
   onunload() {
+    try {
+      if (this._syncTimer) { clearInterval(this._syncTimer); this._syncTimer = 0; }
+      if (typeof window !== "undefined" && window.removeEventListener && this._onSyncFocus) {
+        window.removeEventListener("focus", this._onSyncFocus);
+      }
+      if (typeof document !== "undefined" && document.removeEventListener && this._onSyncVisible) {
+        document.removeEventListener("visibilitychange", this._onSyncVisible);
+      }
+    } catch (e) {}
     /* 故意不在此保存数据：思源同步回滚时会用旧配置覆盖新配置 */
     /* 但面板要收掉：插件被停用后留着全屏覆盖层，界面就点不动了 */
     try {
@@ -849,8 +2062,51 @@ class NineGridPlugin extends Plugin {
     return this.boards.find(function (b) { return b.id === self.currentId; }) || null;
   }
 
-  /* 权威数据放在文档根块属性 custom-ng-data（JSON 字符串），
-     文档正文的超级块九宫格只是给人看的呈现，读写都不依赖 kramdown 格式。 */
+  /* 文档属性里读九宫格数据（权威存档）。返回 null 表示该文档还没写过属性。 */
+  async readBoardAttrs(docId) {
+    try {
+      const attr = await this.api("/api/attr/getBlockAttrs", { id: docId });
+      if (attr && attr.code === 0 && attr.data && attr.data["custom-ng-data"]) {
+        const raw = String(attr.data["custom-ng-data"]);
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.cells) && parsed.cells.length === 9) {
+          return {
+            cells: parsed.cells.map(function (c) {
+              return { title: String(c && c.title || ""), content: String(c && c.content || ""), color: "" };
+            }),
+            note: parsed.note || "",
+            imageLine: parsed.imageLine || "",
+            bodyVer: String(attr.data["custom-ng-body-ver"] || ""),
+            bodyFor: String(attr.data["custom-ng-body-for"] || ""),
+            raw: raw
+          };
+        }
+      }
+    } catch (e) { console.warn("[nine-grid] read attrs failed", e); }
+    return null;
+  }
+
+  /* 读文档正文并解析为九宫格；接口异常/无正文返回 null（绝不用它去覆盖属性） */
+  async readDocBoardText(docId) {
+    try {
+      const kr = await this.api("/api/block/getBlockKramdown", { id: docId });
+      if (kr && kr.code === 0 && kr.data && typeof kr.data.kramdown === "string") {
+        return parseDocKramdown(kr.data.kramdown);
+      }
+    } catch (e) { console.warn("[nine-grid] read body failed", e); }
+    return null;
+  }
+
+  /* 数据模型：
+     - 文档根块属性 custom-ng-data（JSON）是唯一权威存档；
+     - 文档正文是由属性生成的视图（v4：每格一个卡片超级块容器，卡片内可直接改字、回车换行）；
+     - custom-ng-body-for 记录"最近一次成功按哪份属性生成正文"（属性数据哈希）。
+     同步规则（血泪教训，务必保持）：
+     - 只有能证明"正文是照这份属性生成之后，又被人直接改过"时，才采纳正文文字：
+       body-ver === "4" 且 body-for === hash(属性) 且正文是可信 v4 结构、且解析结果与属性不同。
+     - 其它所有情况（旧版升级、保存中断、解析异常、思源自身规范化）：一律以属性为准，
+       必要时后台按属性重建正文。绝不用不确定的正文解析结果覆盖属性
+       （0.2.5 测试版升级时曾用旧正文覆盖属性，导致已有九宫格数据被清空——不再重演）。 */
   async readBoard(meta) {
     /* 先把 ID 归一化到真实文档根块：旧设置里可能残留失效 ID，
        不校验就调用 getBlockAttrs 会直接触发 "block not found"。 */
@@ -867,28 +2123,84 @@ class NineGridPlugin extends Plugin {
       meta = Object.assign({}, meta, { id: docId });
     }
 
+    const attrState = await this.readBoardAttrs(meta.id);
+    const parsed = await this.readDocBoardText(meta.id);
+
     let cells = null, note = "", imageLine = "";
     let needBodyRepair = false;
-    try {
-      const attr = await this.api("/api/attr/getBlockAttrs", { id: meta.id });
-      if (attr && attr.code === 0 && attr.data && attr.data["custom-ng-data"]) {
-        const raw = JSON.parse(attr.data["custom-ng-data"]);
-        if (raw && Array.isArray(raw.cells) && raw.cells.length === 9) {
-          cells = raw.cells.map(function (c) { return { title: c.title || "", content: c.content || "", color: "" }; });
-          note = raw.note || "";
-          imageLine = raw.imageLine || "";
-          /* 0.1.1 之前建的文档正文是按列优先的旧结构，第一次打开时静默重建一次 */
-          needBodyRepair = attr.data["custom-ng-body-ver"] !== "2";
+    let needAdopt = false;
+    let expectRaw = "";
+
+    if (attrState) {
+      cells = attrState.cells;
+      note = attrState.note;
+      imageLine = attrState.imageLine;
+      const attrEmpty = countNonEmptyCells(cells) === 0;
+      const genHash = boardDataHash(cells, note, imageLine);
+      const bodyFromThisAttr = attrState.bodyVer === "4" && attrState.bodyFor === genHash;
+      const parsedV4 = !!(parsed && parsed.format === "v4" && parsed.trusted && parsed.cardCount > 0);
+      /* 事故恢复（回滚到"属性已被清空、正文还没被重建"的历史快照时就是这种状态）：
+         属性 9 格文字全空、但正文还能解析出非空的卡片文字 → 用正文把文字救回属性并重建；
+         绝不能拿空属性把刚回滚好的正文再清一遍。只认可信结构，且只在属性全空时启用。 */
+      const parsedHasText = !!(parsed && countNonEmptyCells(parsed.cells) > 0 &&
+        ((parsed.trusted && parsed.cardCount > 0) || parsed.format === "legacy" || parsed.format === "table"));
+      if (attrEmpty && parsedHasText) {
+        cells = parsed.cells.map(function (c) {
+          return { title: String(c && c.title || ""), content: String(c && c.content || ""), color: "" };
+        });
+        if (!note && parsed.note) note = parsed.note;
+        if (!imageLine && parsed.imageLine) imageLine = parsed.imageLine;
+        needBodyRepair = true;
+        expectRaw = attrState.raw;
+      } else if (bodyFromThisAttr && parsedV4 && !cellsEqualNorm(parsed.cells, cells)) {
+        /* 正文确实是照这份属性生成之后被人直接改过。但只采纳"安全"的改动：
+           属性里非空的格，正文里却变空 —— 几乎都是用户在思源里编辑到一半
+           （先清空再重打）被轮询/刷新读到，或解析异常。此时若采纳就会把这格
+           连同权威属性一起清空（曾把只有中心格内容的九宫格刷成空白）。
+           遇到这种情况一律不采纳，按属性重建正文，把文字恢复回来。 */
+        const adoptCells = parsed.cells.map(function (c) {
+          return { title: String(c && c.title || ""), content: String(c && c.content || ""), color: "" };
+        });
+        let lostCell = false;
+        for (let k = 0; k < 9; k++) {
+          const a = cells[k] || {}, b = adoptCells[k] || {};
+          const aHas = !!(String(a.title || "").trim() || String(a.content || "").trim());
+          const bHas = !!(String(b.title || "").trim() || String(b.content || "").trim());
+          if (aHas && !bHas) { lostCell = true; break; }
         }
+        if (!lostCell && countNonEmptyCells(adoptCells) >= countNonEmptyCells(cells)) {
+          /* 正文里出现了新的/改动过的文字，且没有任何格子被清空：安全采纳。
+             只把文字写回属性、不重建正文——正文此刻就是用户想要的样子。
+             绝不在这里重建正文：轮询会在用户编辑文档时触发，整篇替换会删掉
+             思源刚创建的块，前端树缓存仍引用它，导致"状态异常 / block not found"。
+             标题是否加粗交给用户自己在思源里设置，插件不强行改写正文。 */
+          cells = adoptCells;
+          needAdopt = true;
+          expectRaw = attrState.raw;
+        }
+        /* 否则（有格子被清空 / 内容变少）：判定为正在编辑的中间态或解析异常，
+           什么都不做——不采纳（保护属性），也不重建（不打断用户编辑）。 */
+      } else if (!(bodyFromThisAttr && parsedV4 && cellsEqualNorm(parsed.cells, cells))) {
+        /* 正文不是最新 v4 视图（旧版结构 / 升级 / 保存中断 / 被改坏）：按属性重建；
+           属性本身全空、正文也没可救的文字时什么都不写，避免无意义的覆盖与历史噪声。 */
+        needBodyRepair = !attrEmpty;
+        expectRaw = attrState.raw;
       }
-    } catch (e) { console.warn("[nine-grid] read attrs failed", e); }
-    /* 属性里没有（旧文档/手动建的文档）才回退解析正文 */
-    if (!cells) {
-      const res = await this.api("/api/block/getBlockKramdown", { id: meta.id });
-      if (!res || res.code !== 0 || !res.data) throw new Error(this.t("loadFail"));
-      const parsed = parseMarkdown(res.data.kramdown);
-      cells = parsed.cells; note = parsed.note; imageLine = parsed.imageLine;
+    } else if (parsed && parsed.cardCount > 0) {
+      /* 没有任何属性存档（早期文档 / 手工建文档）：只能以正文为准，并补写属性 */
+      cells = parsed.cells;
+      note = parsed.note || "";
+      imageLine = parsed.imageLine || "";
+      needBodyRepair = true;
+    } else if (parsed && parsed.format === "table") {
+      cells = parsed.cells;
+      note = parsed.note || "";
+      imageLine = parsed.imageLine || "";
+      needBodyRepair = true;
+    } else {
+      throw new Error(this.t("loadFail"));
     }
+
     const board = {
       id: meta.id,
       name: meta.name,
@@ -900,13 +2212,150 @@ class NineGridPlugin extends Plugin {
     };
     if (!this._boardCache) this._boardCache = {};
     this._boardCache[meta.id] = board;
-    /* 旧结构文档：后台静默重建正文，用户下次在思源里打开就是正确的 3×3 */
-    if (needBodyRepair) {
-      this.saveBoard(board).catch(function (e) {
+    if (needAdopt) {
+      /* 采纳正文里的直接修改：只写属性、不重建正文（避免打断编辑、保留富文本）。 */
+      this.writeBoardData(board, { auto: true, expectAttrData: expectRaw, adoptOnly: true }).catch(function (e) {
+        console.warn("[nine-grid] adopt body text failed", e);
+      });
+    } else if (needBodyRepair) {
+      /* 自动修复必须带上读取时的属性原文：若期间属性已被更新（比如用户在插件里刚保存），
+         后台放弃本次修复，绝不拿旧快照覆盖新数据。rebuild 表示正文已确认不同步，必须重建。 */
+      this.writeBoardData(board, { auto: true, expectAttrData: expectRaw, rebuild: true }).catch(function (e) {
         console.warn("[nine-grid] body repair failed", e);
       });
     }
     return board;
+  }
+
+  /* 覆盖文档属性里的九宫格数据前，先把旧数据存一份到插件备份（按文档保留最近 5 份，轮转）。
+     即便发生任何意外覆盖，也能从插件 storage 里找回上一版数据。 */
+  async backupBoardData(docId, raw) {
+    const KEY = "attr-backups.json";
+    try {
+      let store = null;
+      try { store = await this.loadData(KEY); } catch (e) { store = null; }
+      if (!store || typeof store !== "object") store = {};
+      let list = Array.isArray(store[docId]) ? store[docId] : [];
+      if (list.length && list[list.length - 1] && list[list.length - 1].data === raw) return;
+      list.push({ t: Date.now(), data: raw });
+      if (list.length > 5) list = list.slice(list.length - 5);
+      store[docId] = list;
+      await this.saveData(KEY, store);
+    } catch (e) { console.warn("[nine-grid] backup board data failed", e); }
+  }
+
+  /* 把一份九宫格数据可靠落盘：
+     0) 读旧属性 → 并发校验 / 空数据保护闸门 → 备份旧数据；
+     1) 写权威属性（body-for 先置空表示正文待重建）；
+     2) 重建文档正文（v4 卡片容器结构）；
+     3) 成功后再写 body-for 标记。
+     正文重建失败不影响已写入的属性；下次读取会检测到 body-for 不匹配并按属性补建。 */
+  async writeBoardData(board, opts) {
+    opts = opts || {};
+    const docId = board.id;
+    /* 复制一份快照：重建期间用户继续编辑卡片也不会让属性和正文写的不是同一版 */
+    const snap = {
+      id: docId,
+      cells: board.cells.map(function (c) { return { title: String(c && c.title || ""), content: String(c && c.content || ""), color: "" }; }),
+      note: board.note || "",
+      imageLine: board.imageLine || ""
+    };
+    const data = JSON.stringify({ cells: snap.cells, note: snap.note, imageLine: snap.imageLine });
+
+    /* 0) 写前读旧属性（用于并发校验、备份、空数据闸门） */
+    let oldAttr = null;
+    try {
+      const r = await this.api("/api/attr/getBlockAttrs", { id: docId });
+      if (r && r.code === 0 && r.data) oldAttr = r.data;
+    } catch (e) { console.warn("[nine-grid] pre-write attrs read failed", e); }
+    const oldRaw = oldAttr && oldAttr["custom-ng-data"] ? String(oldAttr["custom-ng-data"]) : "";
+
+    if (opts.auto) {
+      /* 自动修复（读取/回读触发）：属性若在本次读取之后已被改变，放弃本次修复 */
+      if (String(opts.expectAttrData || "") !== oldRaw) {
+        console.warn("[nine-grid] auto repair skipped: attrs changed since read");
+        return false;
+      }
+    }
+
+    /* 属性没变且已同步：无需重写（不制造无谓的覆盖和思源历史噪声）。
+       但自动修复（opts.rebuild）说明正文已确认不同步，不能短路跳过重建。 */
+    if (!opts.rebuild && oldRaw && oldRaw === data && oldAttr && oldAttr["custom-ng-body-ver"] === "4" &&
+        String(oldAttr["custom-ng-body-for"] || "") === boardDataHash(snap.cells, snap.note, snap.imageLine)) {
+      return true;
+    }
+
+    /* 空数据闸门：属性里原本哪怕只有 1 格有内容，这次却要写成 9 格全空 →
+       除非调用方明确是用户清空，一律拒绝，绝不清空已有笔记。
+       （旧阈值 ≥3 太宽松：只有中心格内容的九宫格曾被刷成空白，故收紧到 ≥1。） */
+    if (!opts.allowClear && oldRaw) {
+      let oldCells = null;
+      try { oldCells = JSON.parse(oldRaw).cells; } catch (e) { oldCells = null; }
+      if (Array.isArray(oldCells) && countNonEmptyCells(oldCells) >= 1 && countNonEmptyCells(snap.cells) === 0) {
+        throw new Error(this.t("clearGuard"));
+      }
+    }
+
+    /* 覆盖前先备份旧属性数据（保留最近 5 份） */
+    if (oldRaw && oldRaw !== data) await this.backupBoardData(docId, oldRaw);
+
+    const newHash = boardDataHash(snap.cells, snap.note, snap.imageLine);
+
+    /* adoptOnly：正文此刻就是用户在思源里改好的样子，只把文字写回属性并标记同步，
+       绝不重建正文——重建会打断用户正在进行的编辑，还可能丢掉刚加的富文本格式。 */
+    if (opts.adoptOnly) {
+      const res = await this.api("/api/attr/setBlockAttrs", {
+        id: docId,
+        attrs: {
+          "custom-siyuan-nine-grid": "1",
+          "custom-ng-body-ver": "4",
+          "custom-ng-data": data,
+          "custom-ng-body-for": newHash
+        }
+      });
+      return !!(res && res.code === 0);
+    }
+
+    /* 1) 权威数据写属性：这步必须成功；body-for 先清空表示"正文尚待重建" */
+    const res = await this.api("/api/attr/setBlockAttrs", {
+      id: docId,
+      attrs: {
+        "custom-siyuan-nine-grid": "1",
+        "custom-ng-body-ver": "4",
+        "custom-ng-data": data,
+        "custom-ng-body-for": ""
+      }
+    });
+    if (!res || res.code !== 0) {
+      throw new Error(this.t("saveFail", { msg: (res && res.msg) || "" }));
+    }
+
+    /* 2) 尽力重建文档正文，让主程序能搜索/反链/直接读到真实卡片内容。
+       updateBlock 作用于文档根块（NodeDocument）时，官方语义是"删除全部子块后
+       追加新内容"，正好用于整体刷新九宫格。 */
+    let ok = false;
+    try {
+      const md = buildMarkdown(snap, snap.note || "> " + this.t("docNote"), snap.imageLine || "");
+      const doc = await this.api("/api/block/updateBlock", {
+        id: docId,
+        dataType: "markdown",
+        data: md
+      });
+      ok = !!(doc && doc.code === 0);
+      if (!ok) console.warn("[nine-grid] doc body refresh failed", doc && doc.msg);
+    } catch (e) { console.warn("[nine-grid] doc body refresh error", e); }
+
+    /* 3) 重建成功才标记正文与这份属性同步；失败留空，下次读取按属性补建 */
+    if (ok) {
+      try {
+        const mark = await this.api("/api/attr/setBlockAttrs", {
+          id: docId,
+          attrs: { "custom-ng-body-for": newHash }
+        });
+        if (!mark || mark.code !== 0) console.warn("[nine-grid] body mark failed", mark && mark.msg);
+      } catch (e) { console.warn("[nine-grid] body mark error", e); }
+    }
+    return ok;
   }
 
   async saveBoard(board) {
@@ -927,32 +2376,41 @@ class NineGridPlugin extends Plugin {
       }
     }
 
-    const data = JSON.stringify({ cells: board.cells, note: board.note || "", imageLine: board.imageLine || "" });
-    /* 2) 权威数据写入块属性：这一步必须成功，失败才算保存失败 */
-    const res = await this.api("/api/attr/setBlockAttrs", {
-      id: docId,
-      attrs: {
-        "custom-siyuan-nine-grid": "1",
-        "custom-ng-body-ver": "2",
-        "custom-ng-data": data
-      }
-    });
-    if (!res || res.code !== 0) {
-      throw new Error(this.t("saveFail", { msg: (res && res.msg) || "" }));
-    }
-    /* 3) 尽力重建文档正文，让主程序能搜索/反链/直接读到真实卡片内容。
-       updateBlock 作用于文档根块（NodeDocument）时，官方语义是"删除全部子块后
-       追加新内容"，正好用于整体刷新九宫格。
-       本步失败只记日志，绝不影响已写入属性的权威数据。 */
+    /* 2) 保存前看正文有没有被人在思源里直接改过：有就按格三方合并。
+       仅当属性是刚同步过的 v4 基准（body-for === hash(属性数据)）时才合并；
+       插件里刚改的格子用插件值，其余格子若正文不同则用正文值，避免直接修改被覆盖。 */
     try {
-      const md = buildMarkdown(board, board.note || "> " + this.t("docNote"), board.imageLine || "");
-      const doc = await this.api("/api/block/updateBlock", {
-        id: docId,
-        dataType: "markdown",
-        data: md
-      });
-      if (!doc || doc.code !== 0) console.warn("[nine-grid] doc body refresh failed", doc && doc.msg);
-    } catch (e) { console.warn("[nine-grid] doc body refresh error", e); }
+      const prevState = await this.readBoardAttrs(docId);
+      if (prevState && prevState.bodyVer === "4" &&
+          prevState.bodyFor === boardDataHash(prevState.cells, prevState.note, prevState.imageLine)) {
+        const parsed = await this.readDocBoardText(docId);
+        if (parsed && parsed.format === "v4" && parsed.trusted && parsed.cardCount > 0 &&
+            !cellsEqualNorm(parsed.cells, prevState.cells)) {
+          /* 只有"属性里该格有内容、正文里该格也还有内容"且两者不同，才采纳正文值。
+             属性非空而正文该格变空 = 编辑中间态/误删，绝不并进来，避免清空已有文字。 */
+          let hasLoss = false;
+          for (let k = 0; k < 9; k++) {
+            const pk = prevState.cells[k] || {}, dk = parsed.cells[k] || {};
+            const pHas = !!(String(pk.title || "").trim() || String(pk.content || "").trim());
+            const dHas = !!(String(dk.title || "").trim() || String(dk.content || "").trim());
+            if (pHas && !dHas) { hasLoss = true; break; }
+          }
+          if (!hasLoss) {
+            for (let i = 0; i < 9; i++) {
+              const p = prevState.cells[i] || { title: "", content: "" };
+              const c = board.cells[i] || { title: "", content: "" };
+              if (!cellTextEqual(c, p)) continue;
+              const d = parsed.cells[i] || { title: "", content: "" };
+              board.cells[i].title = d.title;
+              board.cells[i].content = d.content;
+            }
+          }
+        }
+      }
+    } catch (e) { console.warn("[nine-grid] pre-save merge skipped", e); }
+
+    /* 3) 写属性 + 重建正文 */
+    await this.writeBoardData(board);
   }
 
   /* 桌面端走自定义页签；移动端（手机 App / 手机浏览器）没有自定义页签，
@@ -1076,13 +2534,17 @@ class NineGridPlugin extends Plugin {
     root.querySelector('[data-act="new"]').addEventListener("click", function () { plugin.askNewBoard(); });
   }
 
-  /* 单张卡片的内部 HTML（不含 .ng-card 外壳） */
+  /* 单张卡片的内部 HTML（不含 .ng-card 外壳）：富文本标记渲染成带样式的 span */
   cardViewHtml(cells, i) {
-    const title = esc(cells[i].title);
-    const body = esc(cells[i].content);
+    const rawTitle = String((cells[i] && cells[i].title) || "");
+    const rawBody = String((cells[i] && cells[i].content) || "");
+    const hasTitle = !!richPlain(rawTitle).trim();
+    const hasBody = !!richPlain(rawBody).trim();
+    const title = hasTitle ? richToHtml(ensureBold(rawTitle)) : '<span class="ng-ph">' + esc(this.t("titlePlaceholder")) + '</span>';
+    const body = hasBody ? richToHtml(rawBody) : '<span class="ng-ph">' + esc(this.t("contentPlaceholder")) + '</span>';
     return '<span class="ng-num">' + (i + 1) + '</span>' +
-      '<div class="ng-card-title">' + (title || '<span class="ng-ph">' + esc(this.t("titlePlaceholder")) + '</span>') + '</div>' +
-      '<div class="ng-card-body">' + (body ? body.replace(/\r?\n/g, "<br>") : '<span class="ng-ph">' + esc(this.t("contentPlaceholder")) + '</span>') + '</div>';
+      '<div class="ng-card-title">' + title + '</div>' +
+      '<div class="ng-card-body">' + body + '</div>';
   }
 
   /* 给一张卡片绑定单击编辑；click 绑在 card 节点上，不受 innerHTML 替换影响 */
@@ -1139,6 +2601,9 @@ class NineGridPlugin extends Plugin {
     const cached = plugin._boardCache[current.id];
     if (cached) {
       plugin.paintCards(root, cached);
+      setTimeout(function () {
+        try { if (plugin.currentId === current.id) plugin.syncCurrentBoardFromDoc(); } catch (e) {}
+      }, 200);
     } else {
       /* 没有缓存时卡片要等一次网络往返：先给占位文案，
          留白会让人以为点了没反应（手机端尤其明显） */
@@ -1234,6 +2699,10 @@ class NineGridPlugin extends Plugin {
       const cached = plugin._boardCache[current.id];
       if (cached) {
         plugin.paintCards(root, cached);
+        /* 先用缓存立刻画出来，再后台核对思源文档里有没有直接修改 */
+        setTimeout(function () {
+          try { if (plugin.currentId === current.id) plugin.syncCurrentBoardFromDoc(true); } catch (e) {}
+        }, 0);
       } else {
         grid.innerHTML = '<div class="ng-empty ng-loading">' + esc(this.t("loadingTip")) + '</div>';
         plugin.readBoard(current).then(function (board) {
@@ -1453,7 +2922,12 @@ class NineGridPlugin extends Plugin {
       const layout = root.querySelector(".ng-layout");
       if (layout) layout.classList.add("is-side-hidden");
     }
-    if (!id || id === this.currentId) return;
+    if (!id) return;
+    if (id === this.currentId) {
+      /* 点当前项也顺手核对一次文档里的直接修改（比如刚在思源里改完回来） */
+      this.syncCurrentBoardFromDoc(true);
+      return;
+    }
     this.currentId = id;
     this.settings.currentId = id;
     this.lastCardIndex = null;
@@ -1520,25 +2994,81 @@ class NineGridPlugin extends Plugin {
 
   editCard(card, i, board, root) {
     const plugin = this;
-    const title = card.querySelector(".ng-card-title").textContent;
+    /* 编辑态也用富文本渲染（和显示态同一套 richToHtml）：点开卡片看到的是排版后的样子，
+       不再把内部标记串（<span data-type=...> / ** … **）当文本显示；失焦时把编辑框 DOM
+       还原回标记串，原有样式不丢。 */
+    const title = String((board.cells[i] && board.cells[i].title) || "");
+    const content = String((board.cells[i] && board.cells[i].content) || "");
     const phTitle = this.t("titlePlaceholder");
     const phBody = this.t("contentPlaceholder");
+    const titleHtml = richPlain(title).trim() ? richToHtml(ensureBold(title), true) : "";
+    const bodyHtml = richPlain(content).trim() ? richToHtml(content, true) : "";
     /* 不再放「确认」按钮：失焦即保存，按钮没有实际作用，只会挡住正文并让人误以为必须点它 */
     card.innerHTML =
-      '<input class="ng-t-input" type="text" value="' + esc(title === phTitle ? "" : title) + '" placeholder="' + esc(phTitle) + '">' +
-      '<textarea class="ng-c-input" placeholder="' + esc(phBody) + '">' + esc(board.cells[i].content) + '</textarea>';
+      '<div class="ng-t-input" contenteditable="true" role="textbox" spellcheck="false" data-ph="' + esc(phTitle) + '">' + titleHtml + '</div>' +
+      '<div class="ng-c-input" contenteditable="true" role="textbox" spellcheck="false" data-ph="' + esc(phBody) + '">' + bodyHtml + '</div>';
     const titleInput = card.querySelector(".ng-t-input");
     const bodyInput = card.querySelector(".ng-c-input");
     card.classList.add("is-editing");
+
+    /* 空白占位：contenteditable 没有 placeholder，用 is-empty 类 + ::before 显示提示 */
+    const syncEmpty = function (el) {
+      const empty = !String(el.textContent || "").replace(/[\u200b\u2060]/g, "");
+      el.classList.toggle("is-empty", empty);
+    };
+    const caretToEnd = function (el) {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } catch (e) {}
+    };
+    const insertPlainText = function (text) {
+      try {
+        if (typeof document.execCommand === "function" && document.execCommand("insertText", false, text)) return;
+      } catch (e) {}
+      try {
+        const sel = window.getSelection();
+        if (!sel || !sel.rangeCount) return;
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const node = document.createTextNode(text);
+        range.insertNode(node);
+        range.setStartAfter(node);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } catch (e) {}
+    };
+    syncEmpty(titleInput);
+    syncEmpty(bodyInput);
+    [titleInput, bodyInput].forEach(function (el) {
+      el.addEventListener("input", function () { syncEmpty(el); });
+      /* 只接受纯文本粘贴：不把外部网页的 HTML/图片/样式带进卡片（标题里的换行并成空格） */
+      el.addEventListener("paste", function (e) {
+        const cd = e.clipboardData || (typeof window !== "undefined" && window.clipboardData);
+        if (!cd) return;
+        e.preventDefault();
+        let text = "";
+        try { text = String(cd.getData("text/plain") || ""); } catch (err) {}
+        text = text.replace(/\r\n?/g, "\n");
+        if (el === titleInput) text = text.replace(/\n+/g, " ");
+        if (text) insertPlainText(text);
+      });
+    });
     let done = false;
     titleInput.focus();
+    caretToEnd(titleInput);
 
     const commit = async function () {
       if (done) return;
       done = true;
       /* 先还原这张卡片为显示态，立刻消除编辑框消失时的闪动；保存是后台异步的 */
-      const newTitle = titleInput.value.trim();
-      const newContent = bodyInput.value.trim();
+      const newTitle = ensureBold(richFromDom(titleInput, true));
+      const newContent = richNormalize(richFromDom(bodyInput, true));
       board.cells[i].title = newTitle;
       board.cells[i].content = newContent;
       plugin.restoreCard(card, i, board);
@@ -1550,9 +3080,10 @@ class NineGridPlugin extends Plugin {
     };
     const cancel = function () { if (done) return; done = true; plugin.restoreCard(card, i, board); };
 
-    /* 保存由失焦触发；Ctrl/⌘+Enter 与 Esc 保留为键盘快捷方式 */
+    /* 保存由失焦触发；Ctrl/⌘+Enter 与 Esc 保留为键盘快捷方式；标题保持单行（回车不换行） */
     card.addEventListener("keydown", function (e) {
       if (e.key === "Escape") { e.preventDefault(); cancel(); }
+      if (e.key === "Enter" && !(e.ctrlKey || e.metaKey) && titleInput.contains(e.target)) { e.preventDefault(); }
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); commit(); }
     });
     card.addEventListener("focusout", function () {
@@ -1697,10 +3228,12 @@ class NineGridPlugin extends Plugin {
         /* 打上识别标记 + 写入权威数据，供 listBoards/readBoard 可靠使用。
            直接用 createDocWithMd 返回的根 ID 写，索引没跟上时 writeAttrs 内部短暂重试；
            属性写失败不阻断新建：正文已由 createDocWithMd 生成，下次保存会补写。 */
+        const newData = { cells: board.cells, note: board.note || "", imageLine: "" };
         await plugin.writeAttrs(id, {
           "custom-siyuan-nine-grid": "1",
-          "custom-ng-body-ver": "2",
-          "custom-ng-data": JSON.stringify({ cells: board.cells, note: board.note || "", imageLine: "" })
+          "custom-ng-body-ver": "4",
+          "custom-ng-data": JSON.stringify(newData),
+          "custom-ng-body-for": boardDataHash(newData.cells, newData.note, "")
         });
 
         /* 不依赖 SQL 反查时序：直接把新文档加入列表并选中；hpath 要带上分类，否则左栏会归到未分类 */
@@ -2195,7 +3728,7 @@ class NineGridPlugin extends Plugin {
 
     ctx.textBaseline = "top";
     ctx.fillStyle = ink;
-    ctx.font = '500 ' + Math.round(font * 1.9) + 'px "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+    ctx.font = '700 ' + Math.round(font * 1.9) + 'px "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
     ctx.fillText(board.name || "", padding, padding - Math.round(font * 0.2), size - padding * 2);
 
     if (singleIndex == null) {
@@ -2239,24 +3772,19 @@ class NineGridPlugin extends Plugin {
       cursor += Math.round(font * 1.15);
     }
 
-    ctx.fillStyle = ink;
-    ctx.font = '500 ' + Math.round(font * 1.15) + 'px "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
-    const titleLines = wrapText(ctx, cell.title || "", innerW, titleMax);
+    /* 富文本绘制：标题/正文按样式切段、逐段设置字体与颜色后绘制，
+       高亮底色、下划线、删除线单独画，保证导出与插件界面一致。 */
+    const titlePx = Math.round(font * 1.15);
     const lineH = Math.round(font * 1.45);
-    for (let i = 0; i < titleLines.length; i++) {
-      ctx.fillText(titleLines[i], x + pad, cursor, innerW);
-      cursor += lineH;
-    }
+    const titleLines = richWrap(ctx, cell.title || "", innerW, titleMax, titlePx, true);
+    richDrawLines(ctx, titleLines, x + pad, cursor, lineH, titlePx, ink, true);
+    cursor += titleLines.length * lineH;
 
     cursor += Math.round(font * 0.4);
-    ctx.fillStyle = isCenter ? ink : "rgba(0,0,0,0.74)";
-    ctx.font = '400 ' + font + 'px "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
+    const bodyInk = isCenter ? ink : "rgba(0,0,0,0.74)";
     const remain = Math.max(1, Math.floor((y + h - pad - cursor) / lineH));
-    const bodyLines = wrapText(ctx, cell.content || "", innerW, Math.min(bodyMax, remain));
-    for (let i = 0; i < bodyLines.length; i++) {
-      ctx.fillText(bodyLines[i], x + pad, cursor, innerW);
-      cursor += lineH;
-    }
+    const bodyLines = richWrap(ctx, cell.content || "", innerW, Math.min(bodyMax, remain), font, false);
+    richDrawLines(ctx, bodyLines, x + pad, cursor, lineH, font, bodyInk, false);
   }
 
   makeCanvas(board, singleIndex) {
@@ -2546,7 +4074,30 @@ class NineGridPlugin extends Plugin {
 NineGridPlugin._test = {
   isExportAssetName: isExportAssetName,
   filterAssetEntries: filterAssetEntries,
-  ASSET_DIR: ASSET_DIR
+  ASSET_DIR: ASSET_DIR,
+  buildMarkdown: buildMarkdown,
+  cellMarkdown: cellMarkdown,
+  parseDocKramdown: parseDocKramdown,
+  parseMarkdown: parseMarkdown,
+  parseCardBlock: parseCardBlock,
+  cellsEqual: cellsEqual,
+  cellsEqualNorm: cellsEqualNorm,
+  escapeInline: escapeInline,
+  countNonEmptyCells: countNonEmptyCells,
+  emptyCells: emptyCells,
+  boardDataHash: boardDataHash,
+  dataHash: dataHash,
+  richParse: richParse,
+  richPlain: richPlain,
+  richNormalize: richNormalize,
+  richToMarkupRuns: richToMarkupRuns,
+  richToKramdown: richToKramdown,
+  richToHtml: richToHtml,
+  richFromDom: richFromDom,
+  richDomRuns: richDomRuns,
+  richTrimRuns: richTrimRuns,
+  richWrap: richWrap,
+  richDrawLines: richDrawLines
 };
 
 module.exports = NineGridPlugin;

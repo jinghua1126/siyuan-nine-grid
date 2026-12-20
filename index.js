@@ -322,28 +322,37 @@ function richDecodeEnt(s) {
   });
 }
 
-/* 每张卡片 = 一个纵向超级块容器（卡片底色/边框/圆角/内边距都在容器上），
+/* 每张卡片 = 一个纵向超级块容器（思源 {{{row}}} 里的子块从上到下堆叠；{{{col}}} 是左右分栏），
    标题段落和正文段落都在容器内部。这样在思源文档里于卡片内按回车，只会在卡片容器内
    新增一个段落（仍有卡片底色、留在卡片里），不会出现无样式的裸行把下面的卡片挤下去。 */
 function cellMarkdown(cell, isCenter, idx) {
   const title = String(cell && cell.title || "").replace(/\s+/g, " ").trim();
-  const content = String(cell && cell.content || "").replace(/\r\n?/g, "\n").trim();
+  const content = String(cell && cell.content || "");
   /* 标题/正文用富文本写回思源，保留加粗/斜体/下划线/删除线/高亮/颜色；
      空标题仍用稳定的 **&nbsp;** 占位，保证回读一致。 */
   const titleKram = title ? richToKramdown(ensureBold(title)) : "**&nbsp;**";
-  const lines = ["{{{col", titleKram];
-  const paras = content ? content.split("\n") : [];
-  for (let i = 0; i < paras.length; i++) {
-    lines.push(paras[i] ? richToKramdown(paras[i]) : "&nbsp;");
+  /* 标题、每一行正文各自成为卡片容器里的独立段落：段落之间必须空一行，
+     否则思源会把连续多行并成同一个段落（软换行），在文档里没法按回车另起一段。
+     正文按 run 拆行而不是切标记字符串：同一段样式跨多行时不会被切断（第二行不丢颜色）。
+     整行空白的段落写成 &nbsp; 占位，回读时仍保留这一空行。 */
+  const blocks = [titleKram];
+  const bodyRuns = richTrimRuns(richParse(content));
+  const bodyLines = bodyRuns.length ? richSplitLines(bodyRuns) : [];
+  for (let i = 0; i < bodyLines.length; i++) {
+    const line = bodyLines[i];
+    const hasText = line.some(function (r) { return r.math || r.tag || r.href || String(r.t == null ? "" : r.t).trim(); });
+    blocks.push(hasText ? richRunsToMarkup(line) : "&nbsp;");
   }
-  if (!paras.length) lines.push("&nbsp;");
-  lines.push("}}}");
+  if (!bodyLines.length) blocks.push("&nbsp;");
+  /* 卡片容器必须用 row（纵向堆叠）：思源 3.9 里 data-sb-layout="col" 是左右并排，
+     多个段落会被排成横排一行；row 才是从上到下（标题在上、每行正文各占一行）。 */
+  const lines = ["{{{row", blocks.join("\n\n"), "}}}"];
   lines.push('{: custom-ng-i="' + idx + '" style="' + cellStyle(isCenter) + '"}');
   return lines.join("\n");
 }
 
-/* 生成思源原生超级块九宫格：外层 row（3 列并排），每列是 col（3 张卡片竖排）；
-   写入顺序与视觉顺序一致（列优先）：0/1/2 第一列，3/4/5 第二列，6/7/8 第三列，
+/* 生成思源原生超级块九宫格：外层 row（从上到下堆 3 行），每行是 col（左右并排 3 张卡片）；
+   写入顺序与视觉顺序一致（行优先）：0/1/2 第一行，3/4/5 第二行，6/7/8 第三行，
    因此格 5（idx=4）位于正中。 */
 function buildMarkdown(board, note, imageLine) {
   const parts = [];
@@ -828,7 +837,18 @@ function richRunPieces(r) {
 function richRunsToMarkup(runs) {
   let out = "";
   runs.forEach(function (r) {
-    richRunPieces(r).forEach(function (p) { out += richRunMarkup(p); });
+    const t = String(r.t == null ? "" : r.t);
+    if (t.indexOf("\n") < 0) {
+      richRunPieces(r).forEach(function (p) { out += richRunMarkup(p); });
+      return;
+    }
+    /* 换行两侧各属独立段落：按行拆开再编码，样式只包住每行自己的文字
+       （与文档「每行正文各自一段」一致，回读时比较也稳定）。 */
+    t.split("\n").forEach(function (part, k) {
+      if (k > 0) out += "\n";
+      if (!part) return;
+      richRunPieces(Object.assign({}, r, { t: part })).forEach(function (p) { out += richRunMarkup(p); });
+    });
   });
   return out;
 }
@@ -981,6 +1001,14 @@ function richEditSame(a, b) {
 }
 function richDomRuns(root) {
   const runs = [];
+  const plainState = richEditState();
+  /* 当前行状态：
+     lineActive = 这一行已经开始（有文字，或是一个空块）；
+     afterBlock = 刚结束一个块级元素，它的这一行已封口，后面再有内容要先换行。
+     浏览器回车会生成 <div> 块（Chrome）或 <br>（Firefox）；空块 <div><br></div>
+     也算独立的一行，这样连按两次回车产生的空行提交后不会丢。 */
+  let lineActive = false;
+  let afterBlock = false;
   function emit(t, st) {
     if (!t) return;
     const r = Object.assign({}, st);
@@ -989,6 +1017,15 @@ function richDomRuns(root) {
     if (prev && richEditSame(prev, r) && !r.math && !prev.math) { prev.t += t; return; }
     runs.push(r);
   }
+  function newline() {
+    emit("\n", plainState);
+    lineActive = false;
+    afterBlock = false;
+  }
+  function openTextLine() {
+    if (afterBlock) { emit("\n", plainState); afterBlock = false; lineActive = true; }
+    else if (!lineActive) lineActive = true;
+  }
   function walkChildren(el, st) {
     const kids = el.childNodes || [];
     for (let i = 0; i < kids.length; i++) {
@@ -996,7 +1033,7 @@ function richDomRuns(root) {
       if (c && c.nodeType === 1 && String(c.tagName || "").toLowerCase() === "br") {
         /* contenteditable 末尾的 <br> 是空行占位，不代表真的多一个换行 */
         if (i === kids.length - 1) continue;
-        emit("\n", st);
+        newline();
         continue;
       }
       walk(c, st);
@@ -1006,6 +1043,8 @@ function richDomRuns(root) {
     if (!node) return;
     if (node.nodeType === 3) {
       const t = String(node.nodeValue == null ? "" : node.nodeValue).replace(/[\u200b\u2060]/g, "").replace(/\u00a0/g, " ");
+      if (!t) return;
+      openTextLine();
       emit(t, st);
       return;
     }
@@ -1031,7 +1070,8 @@ function richDomRuns(root) {
     }
     if (/\bng-math\b/.test(cls)) {
       ns.math = true;
-      emit(String(node.textContent == null ? "" : node.textContent), ns);
+      const mt = String(node.textContent == null ? "" : node.textContent);
+      if (mt) { openTextLine(); emit(mt, ns); }
       return;
     }
     if (tag === "strong" || tag === "b") ns.b = true;
@@ -1051,12 +1091,17 @@ function richDomRuns(root) {
     if (attr("data-ng-mark") === "1") ns.m = true;
     const block = tag === "div" || tag === "p" || tag === "li";
     if (block) {
-      const last = runs.length ? runs[runs.length - 1].t : "";
-      if (runs.length && !/\n$/.test(last)) emit("\n", st);
+      if (afterBlock) { emit("\n", plainState); afterBlock = false; lineActive = false; }
+      else if (lineActive) { emit("\n", plainState); lineActive = false; }
+      walkChildren(node, ns);
+      /* 块级元素自己占一行：不论有没有内容都要封口，空块才能留下空行 */
+      lineActive = true;
+      afterBlock = true;
+      return;
     }
     walkChildren(node, ns);
   }
-  walkChildren(root, richEditState());
+  walkChildren(root, plainState);
   /* 去掉首尾 # 后可能留下空 run 或相邻同签名 run，收拢一遍 */
   const out = [];
   runs.forEach(function (r) {
@@ -1094,24 +1139,28 @@ function richFont(r, px, baseBold) {
   const family = r.code || r.kbd ? 'Consolas, "Courier New", monospace' : (r.math ? 'Cambria Math, "Times New Roman", serif' : RICH_FONT);
   return (r.i || r.math ? "italic " : "") + weight + " " + Math.round(size) + "px " + family;
 }
-/* 导出用：把富文本按样式切成 run 并折行；每行是 [{t,b,i,u,s,m,c,bg,...}] */
+/* 导出用：把富文本按样式切成 run 并折行；每行是 [{t,b,i,u,s,m,c,bg,...}]。
+   maxLines 传 0 表示不限行数（长卡片按内容撑高导出，不再截断）。 */
 function richWrap(ctx, s, maxWidth, maxLines, px, baseBold) {
   const lines = [[]];
   richSplitLines(richParse(s)).forEach(function (lineRuns, li) {
     if (li > 0) lines.push([]);
     lineRuns.forEach(function (r) {
       const dt = richDisplayText(r);
-      const base = Object.assign({}, r, { t: "", tag: false });
+      /* 保留 tag 等样式字段供绘制用；_disp 标记 t 里已经是含 # 的显示文本 */
+      const base = Object.assign({}, r, { t: "", _disp: true });
       ctx.font = richFont(r, px, baseBold);
       const segs = Array.from(dt);
-      let buf = "";
+      let buf = "", bufW = 0;
       segs.forEach(function (ch) {
-        const test = buf + ch;
-        if (buf && ctx.measureText(test).width > maxWidth) {
+        const cw = ctx.measureText(ch).width;
+        if (buf && bufW + cw > maxWidth) {
           lines[lines.length - 1].push(Object.assign({}, base, { t: buf }));
           lines.push([]);
-          buf = ch;
-        } else buf = test;
+          buf = ch; bufW = cw;
+        } else {
+          buf += ch; bufW += cw;
+        }
       });
       if (buf) lines[lines.length - 1].push(Object.assign({}, base, { t: buf }));
     });
@@ -1122,23 +1171,45 @@ function richWrap(ctx, s, maxWidth, maxLines, px, baseBold) {
     if (last.length) {
       let seg = last[last.length - 1];
       ctx.font = richFont(seg, px, baseBold);
-      while (seg.t.length && ctx.measureText(seg.t + "…").width > maxWidth) seg.t = seg.t.slice(0, -1);
-      seg.t += "…";
-      last.length && (last[last.length - 1] = seg);
+      const chars = Array.from(seg.t);
+      while (chars.length && ctx.measureText(chars.join("") + "…").width > maxWidth) chars.pop();
+      seg.t = chars.join("") + "…";
+      last[last.length - 1] = seg;
     }
     keep.length = maxLines;
     return keep;
   }
   return lines;
 }
+/* 一行里可能有自定义字号（比正文大/小）的 run：行高取该行最高的 run，避免大字叠到下一行 */
+function richRunPx(r, px) {
+  let size = r.fs ? r.fs : px;
+  if (r.sub || r.sup) size = Math.max(9, Math.round(size * 0.7));
+  return Math.max(9, Math.round(size));
+}
+function richLineHeight(line, lineH, px) {
+  let h = lineH;
+  (line || []).forEach(function (r) {
+    if (!r || !r.fs) return;
+    const need = Math.round(richRunPx(r, px) * 1.45);
+    if (need > h) h = need;
+  });
+  return h;
+}
+function richLinesHeight(lines, lineH, px) {
+  let total = 0;
+  (lines || []).forEach(function (line) { total += richLineHeight(line, lineH, px); });
+  return total;
+}
 /* 逐段绘制：每段自己的字体/颜色，高亮底色、下划线、删除线单独画 */
 function richDrawLines(ctx, lines, x, y, lineH, px, ink, baseBold) {
-  lines.forEach(function (line, li) {
+  ctx.textBaseline = "top";
+  let ly = y;
+  lines.forEach(function (line) {
     let cx = x;
-    const ly = y + li * lineH;
     line.forEach(function (r) {
       const col = richCanvasColor(r.c, r.tag ? "#d23b2e" : (r.href ? "#1f6fb5" : ink));
-      const txt = r.tag ? "#" + r.t + "#" : r.t;
+      const txt = r._disp ? r.t : (r.tag ? "#" + r.t + "#" : r.t);
       ctx.font = richFont(r, px, baseBold);
       const w = ctx.measureText(txt).width;
       /* 上下标基线偏移；行内代码/键盘/高亮画浅底 */
@@ -1146,7 +1217,7 @@ function richDrawLines(ctx, lines, x, y, lineH, px, ink, baseBold) {
       if (r.m || r.bg || r.code || r.kbd) {
         ctx.fillStyle = r.bg ? richCanvasBg(r.bg, r.code || r.kbd ? "#f2f3f5" : "#fff59d")
           : (r.code || r.kbd ? "#f2f3f5" : "#fff59d");
-        ctx.fillRect(cx, ly + Math.round(px * 0.1), w, Math.round(px * 1.15));
+        ctx.fillRect(cx, ly + Math.round(px * 0.1) + dy, w, Math.round(px * 1.15));
       }
       ctx.fillStyle = col;
       ctx.fillText(txt, cx, ly + dy);
@@ -1155,16 +1226,23 @@ function richDrawLines(ctx, lines, x, y, lineH, px, ink, baseBold) {
         ctx.lineWidth = Math.max(1, Math.round(px / 18));
         ctx.beginPath();
         if (r.href && !r.u && !r.s) {
-          ctx.moveTo(cx, ly + Math.round(px * 1.02));
-          ctx.lineTo(cx + w, ly + Math.round(px * 1.02));
+          ctx.moveTo(cx, ly + Math.round(px * 1.02) + dy);
+          ctx.lineTo(cx + w, ly + Math.round(px * 1.02) + dy);
         } else {
-          ctx.moveTo(cx, ly + (r.s ? Math.round(px * 0.62) : Math.round(px * 1.12)));
-          ctx.lineTo(cx + w, ly + (r.s ? Math.round(px * 0.62) : Math.round(px * 1.12)));
+          if (r.u) {
+            ctx.moveTo(cx, ly + Math.round(px * 1.12) + dy);
+            ctx.lineTo(cx + w, ly + Math.round(px * 1.12) + dy);
+          }
+          if (r.s) {
+            ctx.moveTo(cx, ly + Math.round(px * 0.62) + dy);
+            ctx.lineTo(cx + w, ly + Math.round(px * 0.62) + dy);
+          }
         }
         ctx.stroke();
       }
       cx += w;
     });
+    ly += richLineHeight(line, lineH, px);
   });
 }
 
@@ -1283,29 +1361,53 @@ function parseKramdownTree(kramdown) {
   const notes = [];
   let imageLine = "";
   let lastBlock = null;
+  /* 上一行是不是紧挨着的正文行（中间没有空行/属性行/块标记）：
+     思源把没有空行分隔的连续多行放进同一个段落（软换行），这里记下来，
+     用来识别旧版写回把标题和每行正文并成一个段落的情况，之后重建为独立段落。 */
+  let prevWasText = false;
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim();
-    if (!t) { lastBlock = null; continue; }
-    if (/^\s*!\[[^\]]*\]\(assets\//.test(t)) { if (!imageLine) imageLine = t; lastBlock = null; continue; }
-    if (/^>/.test(t)) { notes.push(t); lastBlock = null; continue; }
+    if (!t) {
+      /* 思源里一个空段落导出 kramdown 是一行空白（" " / &nbsp;）紧接它自己的 IAL；
+         普通分隔空行后面跟的是下一块 / {{{ / }}} / 结尾，不会紧跟 {:。
+         把这种空段落保留下来，卡片正文里的空行回读才不会少一行。 */
+      const nextT = i + 1 < lines.length ? lines[i + 1].trim() : "";
+      if (nextT && /^\{:/.test(nextT)) {
+        const p = { type: "p", text: "", ial: "", children: [], soft: prevWasText };
+        stack[stack.length - 1].children.push(p);
+        lastBlock = p;
+        prevWasText = true;
+      } else {
+        lastBlock = null;
+        prevWasText = false;
+      }
+      continue;
+    }
+    if (/^\s*!\[[^\]]*\]\(assets\//.test(t)) { if (!imageLine) imageLine = t; lastBlock = null; prevWasText = false; continue; }
+    if (/^>/.test(t)) { notes.push(t); lastBlock = null; prevWasText = false; continue; }
     if (/^\{\{\{/.test(t)) {
-      const node = { type: "sb", children: [], ial: "", text: "" };
+      const lm = /^\{\{\{\s*(row|col)/.exec(t);
+      const node = { type: "sb", children: [], ial: "", text: "", layout: lm ? lm[1] : "" };
       stack[stack.length - 1].children.push(node);
       stack.push(node);
       lastBlock = null;
+      prevWasText = false;
       continue;
     }
     if (/^\}\}\}/.test(t)) {
       lastBlock = stack.length > 1 ? stack.pop() : null;
+      prevWasText = false;
       continue;
     }
     if (/^\{:/.test(t)) {
       if (lastBlock) lastBlock.ial += " " + t;
+      prevWasText = false;
       continue;
     }
-    const p = { type: "p", text: t, ial: "", children: [] };
+    const p = { type: "p", text: t, ial: "", children: [], soft: prevWasText };
     stack[stack.length - 1].children.push(p);
     lastBlock = p;
+    prevWasText = true;
   }
   return { root: root, notes: notes, imageLine: imageLine };
 }
@@ -1335,23 +1437,30 @@ function parseDocKramdown(kramdown) {
     const cells = emptyCells();
     const titlesBold = [];
     let cardCount = 0;
+    let softMerged = false;
+    /* 旧布局：卡片容器写成 {{{col}}}（思源 3.9 里 col 是左右并排），多段正文会横排成一行；
+       识别出来后按 row（纵向堆叠）重建一次。 */
+    let legacyColCards = false;
     for (let i = 0; i < cardNodes.length; i++) {
       const m = /custom-ng-i="(\d)"/.exec(cardNodes[i].ial);
       const idx = Number(m[1]);
       if (idx < 0 || idx > 8) continue;
+      if (cardNodes[i].layout === "col") legacyColCards = true;
       /* 用户在思源里直接编辑标题时，思源有时会把标题段落包进一层嵌套的
          {{{row}}}/{{{col}}} 超级块里；只取直接子段落会漏掉文字，造成"属性有字、
          正文解析为空"的假象，进而触发数据保护把整次同步拦下（表现为只同步一部分）。
          这里递归收集卡片容器里的所有段落（遇到别的卡片容器则不深入），保持文档顺序。 */
       const paras = [];
+      let cardSoft = false;
       (function collect(node) {
         const ch = node.children || [];
         for (let j = 0; j < ch.length; j++) {
           const c = ch[j];
-          if (c.type === "p") paras.push(c);
+          if (c.type === "p") { paras.push(c); if (c.soft) cardSoft = true; }
           else if (c.type === "sb" && !/custom-ng-i="\d"/.test(c.ial)) collect(c);
         }
       })(cardNodes[i]);
+      if (cardSoft) softMerged = true;
       cells[idx] = cellFromParas(paras);
       /* 标题段落是否带加粗标记（**…** 或 <strong>…</strong>）：
          用户直接在文档里输入的纯文本标题没有加粗，供同步后决定要不要重建正文补上。 */
@@ -1359,7 +1468,7 @@ function parseDocKramdown(kramdown) {
       titlesBold[idx] = /^\*\*[\s\S]*\*\*$|^<strong>[\s\S]*<\/strong>$/i.test(firstText);
       cardCount++;
     }
-    return { cells: cells, note: notes[0] || "", imageLine: imageLine, cardCount: cardCount, format: "v4", trusted: true, titlesBold: titlesBold };
+    return { cells: cells, note: notes[0] || "", imageLine: imageLine, cardCount: cardCount, format: "v4", trusted: true, titlesBold: titlesBold, softMerged: softMerged, legacyColCards: legacyColCards };
   }
 
   /* 2) v3：带编号的段落 */
@@ -2267,8 +2376,12 @@ class NineGridPlugin extends Plugin {
         }
         /* 否则（有格子被清空 / 内容变少）：判定为正在编辑的中间态或解析异常，
            什么都不做——不采纳（保护属性），也不重建（不打断用户编辑）。 */
-      } else if (!(bodyFromThisAttr && parsedV4 && cellsEqualNorm(parsed.cells, cells))) {
-        /* 正文不是最新 v4 视图（旧版结构 / 升级 / 保存中断 / 被改坏）：按属性重建；
+      } else if (!(bodyFromThisAttr && parsedV4 && cellsEqualNorm(parsed.cells, cells)) ||
+                 (parsedV4 && (parsed.softMerged || parsed.legacyColCards))) {
+        /* 正文不是最新 v4 视图（旧版结构 / 升级 / 保存中断 / 被改坏），
+           或者旧写回布局不对：标题和正文并成一个段落（softMerged，没法回车分段），
+           或卡片容器是 col（思源 3.9 里 col 左右并排，多段正文横排成一行）：
+           按属性重建为「row 卡片容器 + 标题段 + 每行正文独立成段」；
            属性本身全空、正文也没可救的文字时什么都不写，避免无意义的覆盖与历史噪声。 */
         needBodyRepair = !attrEmpty;
         expectRaw = attrState.raw;
@@ -3842,87 +3955,170 @@ class NineGridPlugin extends Plugin {
     });
   }
 
-  drawBoard(ctx, board, size, padding, base, singleIndex) {
+  /* 量文字用的离屏 ctx：只用于 measureText / 折行，不参与最终绘制 */
+  measureCtx() {
+    if (!this._mctx) {
+      const mc = document.createElement("canvas");
+      mc.width = 8; mc.height = 8;
+      this._mctx = mc.getContext("2d");
+    }
+    return this._mctx;
+  }
+
+  /* 计算单个卡片排版：标题、正文都不限行数，返回按内容需要的高度 */
+  layoutCard(ctx, cell, index, w, nominalH, font, showIndex) {
+    const pad = Math.round(Math.min(w, nominalH) * 0.09);
+    const innerW = Math.max(1, w - pad * 2);
+    const titlePx = Math.round(font * 1.15);
+    const lineH = Math.round(font * 1.45);
+    const indexH = showIndex ? Math.round(font * 1.15) : 0;
+    const afterTitle = Math.round(font * 0.4);
+    const title = String((cell && cell.title) || "");
+    const content = String((cell && cell.content) || "");
+    const titleLines = richWrap(ctx, title, innerW, 0, titlePx, true);
+    const bodyLines = richWrap(ctx, content, innerW, 0, font, false);
+    const titleN = title ? titleLines.length : 0;
+    const bodyN = content ? bodyLines.length : 0;
+    const titleH = richLinesHeight(titleLines.slice(0, titleN), lineH, titlePx);
+    const bodyH = richLinesHeight(bodyLines.slice(0, bodyN), lineH, font);
+    return {
+      pad: pad, innerW: innerW, titlePx: titlePx, lineH: lineH, indexH: indexH,
+      afterTitle: afterTitle, titleLines: titleLines, bodyLines: bodyLines,
+      titleN: titleN, bodyN: bodyN, needH: pad * 2 + indexH + titleH + afterTitle + bodyH
+    };
+  }
+
+  /* 整张导出图的排版：宽度固定（整版 1200 / 单卡 900），文字多时向下增高而不是截断 */
+  planBoard(board, singleIndex) {
+    const s = this.settings;
+    const baseW = singleIndex == null ? 1200 : 900;
+    const padding = Math.max(16, Number(s.padding) || 48);
+    const font = Math.max(12, Number(s.fontSize) || 18);
+    const gap = Math.round(baseW * 0.018);
+    const header = Math.round(baseW * 0.09);
+    const showIndex = !!s.showIndex;
+    const ctx = this.measureCtx();
+    const cells = [];
+    let height = baseW;
+    if (singleIndex == null) {
+      const cw = (baseW - padding * 2 - gap * 2) / 3;
+      const nominalH = (baseW - padding * 2 - header - gap * 2) / 3;
+      const rowH = [nominalH, nominalH, nominalH];
+      const layouts = [];
+      for (let i = 0; i < 9; i++) {
+        const lay = this.layoutCard(ctx, board.cells[i], i, cw, nominalH, font, showIndex);
+        layouts.push(lay);
+        const r = Math.floor(i / 3);
+        if (lay.needH > rowH[r]) rowH[r] = lay.needH;
+      }
+      const ys = [0, 0, 0];
+      ys[0] = padding + header;
+      ys[1] = ys[0] + rowH[0] + gap;
+      ys[2] = ys[1] + rowH[1] + gap;
+      height = ys[2] + rowH[2] + padding;
+      for (let i = 0; i < 9; i++) {
+        const r = Math.floor(i / 3), c = i % 3;
+        cells.push({
+          index: i,
+          x: padding + c * (cw + gap),
+          y: ys[r],
+          w: cw,
+          h: rowH[r],
+          layout: layouts[i]
+        });
+      }
+    } else {
+      const cw = baseW - padding * 2;
+      const nominalH = baseW - padding * 2 - header;
+      const lay = this.layoutCard(ctx, board.cells[singleIndex], singleIndex, cw, nominalH, font, showIndex);
+      const ch = Math.max(nominalH, lay.needH);
+      height = padding + header + ch + padding;
+      cells.push({
+        index: singleIndex,
+        x: padding,
+        y: padding + header,
+        w: cw,
+        h: ch,
+        layout: lay
+      });
+    }
+    return { baseW: baseW, height: Math.ceil(height), padding: padding, header: header, gap: gap, font: font, cells: cells };
+  }
+
+  drawBoard(ctx, board, plan) {
     const s = this.settings;
     const ink = hex(s.exportInk, "#1f2329");
     const centerBg = hex(s.exportCenterBg, "#e8f0fe");
-    const gap = Math.round(base * 0.018);
-    const header = Math.round(base * 0.09);
-    const font = Math.max(12, Number(s.fontSize) || 18);
+    const padding = plan.padding;
+    const font = plan.font;
 
     ctx.textBaseline = "top";
+    ctx.textAlign = "left";
     ctx.fillStyle = ink;
     ctx.font = '700 ' + Math.round(font * 1.9) + 'px "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
-    ctx.fillText(board.name || "", padding, padding - Math.round(font * 0.2), size - padding * 2);
+    ctx.fillText(board.name || "", padding, padding - Math.round(font * 0.2), plan.baseW - padding * 2);
 
-    if (singleIndex == null) {
-      const areaW = base - padding * 2 - gap * 2;
-      const areaH = base - padding * 2 - header - gap * 2;
-      const cw = areaW / 3;
-      const ch = areaH / 3;
-      for (let i = 0; i < 9; i++) {
-        const r = Math.floor(i / 3);
-        const c = i % 3;
-        const x = padding + c * (cw + gap);
-        const y = padding + header + r * (ch + gap);
-        this.drawCard(ctx, board.cells[i], i, x, y, cw, ch, font, ink, centerBg, s.showIndex, 2, 5);
-      }
-    } else {
-      const cw = base - padding * 2;
-      const ch = base - padding * 2 - header;
-      this.drawCard(ctx, board.cells[singleIndex], singleIndex, padding, padding + header, cw, ch, font, ink, centerBg, s.showIndex, 4, 9);
-    }
+    plan.cells.forEach(function (item) {
+      this.drawCard(ctx, board.cells[item.index], item.index, item.x, item.y, item.w, item.h, plan.font, ink, centerBg, !!s.showIndex, item.layout);
+    }, this);
   }
 
-  drawCard(ctx, cell, index, x, y, w, h, font, ink, centerBg, showIndex, titleMax, bodyMax) {
+  drawCard(ctx, cell, index, x, y, w, h, font, ink, centerBg, showIndex, lay) {
     const isCenter = index === 4;
+    const radius = Math.max(6, Math.round(w * 0.03));
     ctx.fillStyle = isCenter ? centerBg : hex(this.settings.exportBg, "#ffffff");
-    roundRect(ctx, x, y, w, h, Math.max(6, Math.round(w * 0.03)));
+    roundRect(ctx, x, y, w, h, radius);
     ctx.fill();
     ctx.strokeStyle = isCenter ? ink : "rgba(0,0,0,0.14)";
     ctx.lineWidth = isCenter ? 2 : 1;
     ctx.stroke();
 
-    const pad = Math.round(Math.min(w, h) * 0.09);
-    const innerW = w - pad * 2;
+    if (!lay) lay = this.layoutCard(ctx, cell, index, w, h, font, showIndex);
+    const pad = lay.pad;
+    /* 文字裁剪在卡片圆角内，任何情况下都不会画到相邻卡片上 */
+    ctx.save();
+    roundRect(ctx, x, y, w, h, radius);
+    ctx.clip();
     let cursor = y + pad;
 
     if (showIndex) {
       ctx.fillStyle = isCenter ? ink : "rgba(0,0,0,0.42)";
       ctx.font = '400 ' + Math.round(font * 0.7) + 'px "Microsoft YaHei", "PingFang SC", sans-serif';
       ctx.textAlign = "right";
-      ctx.fillText(String(index + 1), x + w - pad, cursor, innerW);
+      ctx.fillText(String(index + 1), x + w - pad, cursor, lay.innerW);
       ctx.textAlign = "left";
       cursor += Math.round(font * 1.15);
     }
 
     /* 富文本绘制：标题/正文按样式切段、逐段设置字体与颜色后绘制，
        高亮底色、下划线、删除线单独画，保证导出与插件界面一致。 */
-    const titlePx = Math.round(font * 1.15);
-    const lineH = Math.round(font * 1.45);
-    const titleLines = richWrap(ctx, cell.title || "", innerW, titleMax, titlePx, true);
-    richDrawLines(ctx, titleLines, x + pad, cursor, lineH, titlePx, ink, true);
-    cursor += titleLines.length * lineH;
-
-    cursor += Math.round(font * 0.4);
+    if (lay.titleN) {
+      richDrawLines(ctx, lay.titleLines, x + pad, cursor, lay.lineH, lay.titlePx, ink, true);
+      cursor += richLinesHeight(lay.titleLines.slice(0, lay.titleN), lay.lineH, lay.titlePx);
+    }
+    cursor += lay.afterTitle;
     const bodyInk = isCenter ? ink : "rgba(0,0,0,0.74)";
-    const remain = Math.max(1, Math.floor((y + h - pad - cursor) / lineH));
-    const bodyLines = richWrap(ctx, cell.content || "", innerW, Math.min(bodyMax, remain), font, false);
-    richDrawLines(ctx, bodyLines, x + pad, cursor, lineH, font, bodyInk, false);
+    if (lay.bodyN) {
+      richDrawLines(ctx, lay.bodyLines.slice(0, lay.bodyN), x + pad, cursor, lay.lineH, font, bodyInk, false);
+    }
+    ctx.restore();
   }
 
   makeCanvas(board, singleIndex) {
     const s = this.settings;
-    const scale = Math.max(1, Math.min(4, Number(s.outputScale) || 2));
-    const base = singleIndex == null ? 1200 : 900;
+    const plan = this.planBoard(board, singleIndex);
+    let scale = Math.max(1, Math.min(4, Number(s.outputScale) || 2));
+    /* 长文导出会变高：按浏览器画布上限自动降倍率（极端长文允许低于 1 倍），保证整张图能生成 */
+    const fit = Math.min(32000 / plan.baseW, 32000 / plan.height, Math.sqrt(200000000 / (plan.baseW * plan.height)));
+    if (fit > 0 && scale > fit) scale = Math.max(0.05, fit);
     const canvas = document.createElement("canvas");
-    canvas.width = base * scale;
-    canvas.height = base * scale;
+    canvas.width = Math.max(1, Math.round(plan.baseW * scale));
+    canvas.height = Math.max(1, Math.round(plan.height * scale));
     const ctx = canvas.getContext("2d");
     ctx.scale(scale, scale);
     ctx.fillStyle = hex(s.exportBg, "#ffffff");
-    ctx.fillRect(0, 0, base, base);
-    this.drawBoard(ctx, board, base, Math.max(16, Number(s.padding) || 48), base, singleIndex);
+    ctx.fillRect(0, 0, plan.baseW, plan.height);
+    this.drawBoard(ctx, board, plan);
     return canvas;
   }
 
@@ -4222,6 +4418,7 @@ NineGridPlugin._test = {
   richTrimRuns: richTrimRuns,
   richWrap: richWrap,
   richDrawLines: richDrawLines,
+  richLinesHeight: richLinesHeight,
   withTimeout: withTimeout
 };
 

@@ -1027,3 +1027,21 @@ body.ng-panel-open .b3-snackbar {
   font-size: 11px;
   line-height: 1.5;
 }
+
+/* 本插件唯一一条作用于思源文档正文的样式，用于兜底修好旧版已写出的文档：
+   0.2.1~0.2.7 的卡片都内联了 flex: 1 1 0（桌面端用来让三卡等宽）。思源 3.9 在
+   620px 以下会把 {{{col}}} 改成上下堆叠、并给子块设 flex: 0 1 auto，但旧内联样式
+   优先级更高，卡片高度基准被压成 0，只剩 min-height，文字溢出卡片。
+   只覆盖「手机端 + 带旧内联 flex 的九宫格卡片」：
+   - 第一条命中 0.2.5~0.2.7 的卡片超级块（带 custom-ng-i）；
+   - 第二条命中 0.2.1~0.2.4 的卡片段落（col 的直接子块，没有 custom-ng-i，
+     用 flex: 1 1 0 + min-height: 5.5em 两个指纹限定，不碰别人自己写的普通分栏）。
+   用 1 1 auto 而不是 0 1 auto：思源 3.9 手机端纵向堆叠时按内容长高；若用户仍用较早
+   思源（手机端 col 未改纵向、保持三列横排），保留 flex-grow: 1 仍可均分宽度。
+   桌面端（>620px）和新版不含旧 flex 的文档都不受这条样式影响。 */
+@media (max-width: 620px) {
+  .protyle-wysiwyg [data-node-id].sb[data-sb-layout="col"] > [data-node-id][style*="flex: 1 1 0"][style*="min-height: 5.5em"],
+  .protyle-wysiwyg [data-node-id].sb[custom-ng-i][style*="flex: 1 1 0"] {
+    flex: 1 1 auto !important;
+  }
+}

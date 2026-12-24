@@ -272,7 +272,11 @@ function parseCell(raw) {
 /* 每个格子渲染成一张有底色/边框的卡片。空格子也保留完整卡片外观，
    这样无论填了几格，正文始终是稳定的 3×3，不会因为空格子塌缩成两列。 */
 function cellStyle(isCenter) {
-  const base = "flex: 1 1 0; min-width: 0; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; min-height: 5.5em; ";
+  /* 不要在这里写 flex: 1 1 0：桌面端思源 .sb[data-sb-layout="col"] > div 默认已有
+     flex: 1 1 0（三卡等宽），但手机端（≤620px）会把 col 改成纵向堆叠并给子块
+     flex: 0 1 auto；内联 flex: 1 1 0 会盖掉它，把卡片高度基准压成 0，
+     只剩 min-height 那点高度，多段文字溢出、卡片互相重叠。 */
+  const base = "min-width: 0; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; min-height: 5.5em; ";
   return isCenter
     ? base + "background-color: var(--b3-card-info-background); border: 1px solid var(--b3-theme-primary);"
     : base + "background-color: var(--b3-theme-surface); border: 1px solid var(--b3-border-color);";
@@ -1439,13 +1443,17 @@ function parseDocKramdown(kramdown) {
     let cardCount = 0;
     let softMerged = false;
     /* 旧布局：卡片容器写成 {{{col}}}（思源 3.9 里 col 是左右并排），多段正文会横排成一行；
-       识别出来后按 row（纵向堆叠）重建一次。 */
+       识别出来后按 row（纵向堆叠）重建一次。
+       旧内联 flex 样式（0.2.7 已发版）：手机端 col 变纵向堆叠时 flex: 1 1 0 会把卡片高度压成
+       min-height，文字溢出重叠；识别出来后按属性重建一次，去掉内联 flex。 */
     let legacyColCards = false;
+    let legacyFlexCards = false;
     for (let i = 0; i < cardNodes.length; i++) {
       const m = /custom-ng-i="(\d)"/.exec(cardNodes[i].ial);
       const idx = Number(m[1]);
       if (idx < 0 || idx > 8) continue;
       if (cardNodes[i].layout === "col") legacyColCards = true;
+      if (/(?:^|[\s"'])flex\s*:/.test(cardNodes[i].ial)) legacyFlexCards = true;
       /* 用户在思源里直接编辑标题时，思源有时会把标题段落包进一层嵌套的
          {{{row}}}/{{{col}}} 超级块里；只取直接子段落会漏掉文字，造成"属性有字、
          正文解析为空"的假象，进而触发数据保护把整次同步拦下（表现为只同步一部分）。
@@ -1468,7 +1476,7 @@ function parseDocKramdown(kramdown) {
       titlesBold[idx] = /^\*\*[\s\S]*\*\*$|^<strong>[\s\S]*<\/strong>$/i.test(firstText);
       cardCount++;
     }
-    return { cells: cells, note: notes[0] || "", imageLine: imageLine, cardCount: cardCount, format: "v4", trusted: true, titlesBold: titlesBold, softMerged: softMerged, legacyColCards: legacyColCards };
+    return { cells: cells, note: notes[0] || "", imageLine: imageLine, cardCount: cardCount, format: "v4", trusted: true, titlesBold: titlesBold, softMerged: softMerged, legacyColCards: legacyColCards, legacyFlexCards: legacyFlexCards };
   }
 
   /* 2) v3：带编号的段落 */
@@ -2377,10 +2385,11 @@ class NineGridPlugin extends Plugin {
         /* 否则（有格子被清空 / 内容变少）：判定为正在编辑的中间态或解析异常，
            什么都不做——不采纳（保护属性），也不重建（不打断用户编辑）。 */
       } else if (!(bodyFromThisAttr && parsedV4 && cellsEqualNorm(parsed.cells, cells)) ||
-                 (parsedV4 && (parsed.softMerged || parsed.legacyColCards))) {
+                 (parsedV4 && (parsed.softMerged || parsed.legacyColCards || parsed.legacyFlexCards))) {
         /* 正文不是最新 v4 视图（旧版结构 / 升级 / 保存中断 / 被改坏），
            或者旧写回布局不对：标题和正文并成一个段落（softMerged，没法回车分段），
-           或卡片容器是 col（思源 3.9 里 col 左右并排，多段正文横排成一行）：
+           或卡片容器是 col（思源 3.9 里 col 左右并排，多段正文横排成一行），
+           或卡片带旧内联 flex（手机端高度塌缩、文字重叠）：
            按属性重建为「row 卡片容器 + 标题段 + 每行正文独立成段」；
            属性本身全空、正文也没可救的文字时什么都不写，避免无意义的覆盖与历史噪声。 */
         needBodyRepair = !attrEmpty;
